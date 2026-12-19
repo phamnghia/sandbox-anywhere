@@ -1,15 +1,47 @@
 {
   "name": "@sandbox-anywhere/host-agent",
   "version": "0.1.0",
+  "description": "Host runtime for Sandbox Anywhere — OS-isolated sandboxes with Relay reverse tunnel, direct HTTP MCP, cloudflared quick tunnel, guardrails, and secret redaction.",
   "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
-  "bin": {
-    "sandbox-anywhere": "./src/cli.ts",
-    "sbaw": "./src/cli.ts"
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/phamnghia/sandbox-anywhere.git",
+    "directory": "packages/host-agent"
   },
+  "homepage": "https://github.com/phamnghia/sandbox-anywhere#readme",
+  "bugs": {
+    "url": "https://github.com/phamnghia/sandbox-anywhere/issues"
+  },
+  "keywords": [
+    "sandbox",
+    "mcp",
+    "ai-agents",
+    "bubblewrap",
+    "seatbelt",
+    "cloudflared",
+    "redaction"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "bun": ">=1.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepublishOnly": "bun run build"
   },
   "dependencies": {
     "@sandbox-anywhere/isolation": "workspace:*",

@@ -1,0 +1,46 @@
+{
+  "name": "@sandbox-anywhere/cli",
+  "version": "0.1.0",
+  "description": "CLI for Sandbox Anywhere — expose OS-isolated host sandboxes (Linux bwrap / macOS Seatbelt) to AI agents over MCP Streamable HTTP.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/phamnghia/sandbox-anywhere.git",
+    "directory": "packages/cli"
+  },
+  "homepage": "https://github.com/phamnghia/sandbox-anywhere#readme",
+  "bugs": {
+    "url": "https://github.com/phamnghia/sandbox-anywhere/issues"
+  },
+  "keywords": [
+    "sandbox",
+    "mcp",
+    "ai-agents",
+    "bubblewrap",
+    "seatbelt",
+    "cli",
+    "sbaw"
+  ],
+  "bin": {
+    "sbaw": "./dist/cli.js",
+    "sandbox-anywhere": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "bun": ">=1.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "bun build ./src/cli.ts --target=bun --outfile ./dist/cli.js && chmod +x ./dist/cli.js",
+    "prepublishOnly": "bun run build"
+  },
+  "devDependencies": {
+    "@sandbox-anywhere/host-agent": "workspace:*"
+  }
+}

@@ -46,6 +46,9 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      - name: Build packages
+        run: bun run build
+
       - name: Preflight OS isolation
         run: bun run agent doctor
 

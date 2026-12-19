@@ -1,14 +1,50 @@
 {
   "name": "@sandbox-anywhere/relay",
   "version": "0.1.0",
+  "description": "Embeddable and standalone Hono + Bun reverse-tunnel hub and scoped MCP Streamable HTTP server for Sandbox Anywhere.",
   "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/phamnghia/sandbox-anywhere.git",
+    "directory": "packages/relay"
+  },
+  "homepage": "https://github.com/phamnghia/sandbox-anywhere#readme",
+  "bugs": {
+    "url": "https://github.com/phamnghia/sandbox-anywhere/issues"
+  },
+  "keywords": [
+    "sandbox",
+    "relay",
+    "mcp",
+    "hono",
+    "bun",
+    "websocket",
+    "ai-agents"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "bin": {
-    "sandbox-anywhere-relay": "./src/cli.ts"
+    "sandbox-anywhere-relay": "./dist/cli.js"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "bun": ">=1.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x ./dist/cli.js",
+    "prepublishOnly": "bun run build"
   },
   "dependencies": {
     "@sandbox-anywhere/mcp": "workspace:*",
