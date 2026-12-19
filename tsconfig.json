@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@sandbox-anywhere/protocol": ["packages/protocol/src/index.ts"],
+      "@sandbox-anywhere/mcp": ["packages/mcp/src/index.ts"],
+      "@sandbox-anywhere/isolation": ["packages/isolation/src/index.ts"],
+      "@sandbox-anywhere/host-agent": ["packages/host-agent/src/index.ts"],
+      "@sandbox-anywhere/relay": ["packages/relay/src/index.ts"],
+      "@sandbox-anywhere/sdk": ["packages/sdk/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "tests/**/*.ts",
+    "examples/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist"
+  ]
+}

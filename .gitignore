@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.astro/
+logs/
+.archify/
+.DS_Store
+*.log
+*.jsonl
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+.env
+.env.*
+!.env.example

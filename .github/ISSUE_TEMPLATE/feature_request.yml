@@ -1,0 +1,32 @@
+name: Feature Request
+description: Propose a new feature, tunnel provider, guardrail, or improvement.
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What problem are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the CLI flags, API, or behavior you envision.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you already tried?
+
+  - type: textarea
+    id: security
+    attributes:
+      label: Security considerations
+      description: Could this change widen filesystem, network, or secret-exposure boundaries?

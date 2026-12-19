@@ -1,0 +1,61 @@
+name: Bug Report
+description: Report a bug in sbaw, Relay, isolation drivers, MCP tools, or SDK.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! For **security vulnerabilities** (sandbox escapes, SSRF bypasses, secret leaks), please do **not** open a public issue — see `SECURITY.md` instead.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Exact command(s) or minimal code snippet. Remember to redact any real tokens or secrets.
+      placeholder: |
+        1. Run `sbaw share --direct --mount ./repo:/workspace/repo:ro`
+        2. Call `bash_exec` with `...`
+        3. Observe error...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected package / mode
+      options:
+        - host-agent (`sbaw share --direct` / `--tunnel`)
+        - host-agent (`sbaw share` via Relay)
+        - host-agent (`sbaw daemon`)
+        - isolation (`bwrap` / `Seatbelt` / network proxy)
+        - mcp (`@sandbox-anywhere/mcp`)
+        - relay (`@sandbox-anywhere/relay`)
+        - sdk (`@sandbox-anywhere/sdk`)
+        - website / docs
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      description: OS & arch, isolation driver (`sbaw doctor`), and Bun version.
+      placeholder: "macOS 15 arm64, driver=seatbelt, bun 1.4.4"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Output from `sbaw doctor` or `sbaw` stderr (redacted).
+      render: shell

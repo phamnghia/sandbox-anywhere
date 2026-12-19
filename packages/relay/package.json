@@ -1,0 +1,19 @@
+{
+  "name": "@sandbox-anywhere/relay",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "bin": {
+    "sandbox-anywhere-relay": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sandbox-anywhere/mcp": "workspace:*",
+    "@sandbox-anywhere/protocol": "workspace:*",
+    "hono": "^5.0.3",
+    "zod": "^4.3.6"
+  }
+}

@@ -1,0 +1,32 @@
+import { handleSandboxMcpHttpRequest } from "@sandbox-anywhere/mcp";
+import { extractBearerToken, safeTokenEqual } from "./auth.js";
+import type { TunnelHub } from "./hub.js";
+import type { RelayStore } from "./store.js";
+
+export async function handleScopedMcpRequest(
+  req: Request,
+  sandboxId: string,
+  store: RelayStore,
+  hub: TunnelHub,
+): Promise<Response> {
+  const token = extractBearerToken(req);
+  if (!token) {
+    return Response.json(
+      { error: "Missing Authorization: Bearer <mcpToken>" },
+      { status: 401 },
+    );
+  }
+
+  const sandbox = await store.getSandbox(sandboxId);
+  if (!sandbox || !safeTokenEqual(token, sandbox.mcpToken)) {
+    return Response.json({ error: "Forbidden" }, { status: 403 });
+  }
+
+  if (sandbox.status === "closed") {
+    return Response.json({ error: `Sandbox "${sandboxId}" is closed` }, { status: 410 });
+  }
+
+  return handleSandboxMcpHttpRequest(req, sandboxId, (method, params, options) =>
+    hub.callSandboxRpc(sandboxId, method, params, options),
+  );
+}
