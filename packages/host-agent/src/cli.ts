@@ -115,8 +115,8 @@ async function runDoctor(): Promise<void> {
   }
 }
 
-async function main(): Promise<void> {
-  const [subcommand, ...rest] = process.argv.slice(2);
+export async function runHostAgentCli(argv: string[] = process.argv.slice(2)): Promise<void> {
+  const [subcommand, ...rest] = argv;
   if (!subcommand || subcommand === "--help" || subcommand === "-h") {
     printHelp();
     process.exit(0);
@@ -422,5 +422,5 @@ async function main(): Promise<void> {
 }
 
 if (import.meta.main) {
-  void main();
+  void runHostAgentCli();
 }

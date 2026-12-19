@@ -1,11 +1,43 @@
 {
   "name": "@sandbox-anywhere/protocol",
   "version": "0.1.0",
+  "description": "Shared TypeScript types, JSON-RPC 2.0 tunnel frames, Zod schemas, error codes, and --mount parser for Sandbox Anywhere.",
   "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/phamnghia/sandbox-anywhere.git",
+    "directory": "packages/protocol"
+  },
+  "homepage": "https://github.com/phamnghia/sandbox-anywhere#readme",
+  "bugs": {
+    "url": "https://github.com/phamnghia/sandbox-anywhere/issues"
+  },
+  "keywords": [
+    "sandbox",
+    "mcp",
+    "ai-agents",
+    "json-rpc",
+    "zod",
+    "protocol"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "prepublishOnly": "bun run build"
   },
   "dependencies": {
     "zod": "^4.3.6"
