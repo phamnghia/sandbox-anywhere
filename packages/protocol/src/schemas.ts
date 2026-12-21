@@ -5,6 +5,12 @@ export const MountModeSchema = z.enum(["ro", "rw"]);
 
 export const NetworkModeSchema = z.enum(["none", "allow-all", "allowlist"]);
 
+export const BrowserModeSchema = z.enum(["off", "isolated", "cdp"]);
+
+export const BrowserContentFormatSchema = z.enum(["snapshot", "text", "markdown", "html"]);
+
+export const BrowserScreenshotFormatSchema = z.enum(["png", "jpeg"]);
+
 export const MountSpecSchema = z.object({
   hostPath: z.string().min(1),
   alias: z
@@ -82,6 +88,61 @@ export const RemoveFileRequestSchema = z.object({
   recursive: z.boolean().optional(),
 });
 
+export const BrowserPolicySchema = z.object({
+  mode: BrowserModeSchema.default("off"),
+  cdpUrl: z.string().min(1).optional(),
+  allowHeadful: z.boolean().optional(),
+  executablePath: z.string().min(1).optional(),
+  allowedDomains: z.array(z.string().min(1)).optional(),
+  allowLocalhostPorts: z.array(z.number().int().min(1).max(65535)).optional(),
+  readOnly: z.boolean().optional(),
+  maxTabs: z.number().int().positive().max(32).optional(),
+  maxActionsPerScript: z.number().int().positive().max(1000).optional(),
+  maxScreenshotsPerScript: z.number().int().positive().max(20).optional(),
+  maxScreenshotBytes: z.number().int().positive().max(10 * 1024 * 1024).optional(),
+  maxContentBytes: z.number().int().positive().max(512 * 1024).optional(),
+  defaultTimeoutMs: z.number().int().positive().optional(),
+  maxTimeoutMs: z.number().int().positive().optional(),
+  viewportWidth: z.number().int().min(320).max(3840).optional(),
+  viewportHeight: z.number().int().min(240).max(2160).optional(),
+});
+
+export const BrowserTabsRequestSchema = z.object({
+  action: z.enum(["list", "new", "close"]),
+  tabId: z.string().min(1).optional(),
+  url: z.string().min(1).optional(),
+});
+
+export const BrowserContentRequestSchema = z.object({
+  tabId: z.string().min(1).optional(),
+  format: BrowserContentFormatSchema.default("snapshot"),
+  selector: z.string().min(1).optional(),
+  maxNodes: z.number().int().positive().max(1000).optional(),
+  offset: z.number().int().nonnegative().optional(),
+  limit: z.number().int().positive().max(512 * 1024).optional(),
+});
+
+export const BrowserScreenshotRequestSchema = z.object({
+  tabId: z.string().min(1).optional(),
+  selector: z.string().min(1).optional(),
+  fullPage: z.boolean().optional(),
+  format: BrowserScreenshotFormatSchema.optional(),
+  quality: z.number().int().min(10).max(100).optional(),
+  name: z.string().min(1).max(120).optional(),
+  saveTo: z.string().min(1).optional(),
+});
+
+export const BrowserScriptRequestSchema = z.object({
+  code: z.string().min(1).max(256 * 1024),
+  tabId: z.string().min(1).optional(),
+  timeoutMs: z.number().int().positive().optional(),
+});
+
+export const BrowserSwitchModeRequestSchema = z.object({
+  mode: z.enum(["headless", "headful"]),
+  reason: z.string().max(500).optional(),
+});
+
 export const SpawnSandboxRequestSchema = z.object({
   sandboxId: z
     .string()
@@ -90,6 +151,16 @@ export const SpawnSandboxRequestSchema = z.object({
     .regex(/^[a-zA-Z0-9_-]+$/, "sandboxId must contain only letters, digits, '_' or '-'"),
   mounts: z.array(MountSpecSchema).min(1).max(32),
   network: NetworkPolicySchema.optional(),
+  browser: z
+    .object({
+      mode: z.enum(["off", "isolated"]),
+      allowedDomains: z.array(z.string().min(1)).optional(),
+      allowLocalhostPorts: z.array(z.number().int().min(1).max(65535)).optional(),
+      readOnly: z.boolean().optional(),
+      allowHeadful: z.boolean().optional(),
+      maxTabs: z.number().int().positive().max(32).optional(),
+    })
+    .optional(),
   env: z.record(z.string(), z.string()).optional(),
   metadata: z.record(z.string(), z.string()).optional(),
 });

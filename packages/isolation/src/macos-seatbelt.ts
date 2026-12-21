@@ -42,6 +42,7 @@ export function generateSeatbeltProfile(params: {
   extraBinDirs?: string[];
   networkMode: "none" | "allow-all" | "allowlist";
   proxyPort?: number;
+  extraAllowedLoopbackPorts?: number[];
 }): string {
   const machServices = [
     "com.apple.system.logger",
@@ -169,12 +170,23 @@ export function generateSeatbeltProfile(params: {
 
   lines.push("");
   lines.push(";; Network policy");
+  const extraLoopbackPorts = (params.extraAllowedLoopbackPorts ?? []).filter(
+    (p) => Number.isInteger(p) && p >= 1 && p <= 65535,
+  );
   if (params.networkMode === "allow-all") {
     lines.push("(allow network*)");
     lines.push("(allow system-socket)");
   } else if (params.networkMode === "allowlist" && params.proxyPort) {
     lines.push("(allow system-socket)");
     lines.push(`(allow network-outbound (remote ip "localhost:${params.proxyPort}"))`);
+    for (const port of extraLoopbackPorts) {
+      lines.push(`(allow network-outbound (remote ip "localhost:${port}"))`);
+    }
+  } else if (extraLoopbackPorts.length > 0) {
+    lines.push("(allow system-socket)");
+    for (const port of extraLoopbackPorts) {
+      lines.push(`(allow network-outbound (remote ip "localhost:${port}"))`);
+    }
   } else {
     lines.push(";; network denied by default");
   }
@@ -283,6 +295,7 @@ export class SeatbeltDriver implements IsolationDriver {
       extraBinDirs,
       networkMode: spec.network.mode,
       proxyPort,
+      extraAllowedLoopbackPorts: spec.extraAllowedLoopbackPorts,
     });
 
     return {
@@ -297,6 +310,9 @@ export class SeatbeltDriver implements IsolationDriver {
       mounts,
       ...(extraBinDirs.length > 0 ? { extraBinDirs } : {}),
       network: spec.network,
+      ...(spec.extraAllowedLoopbackPorts && spec.extraAllowedLoopbackPorts.length > 0
+        ? { extraAllowedLoopbackPorts: spec.extraAllowedLoopbackPorts }
+        : {}),
       baseEnv: spec.baseEnv,
       maxMemoryMb: spec.maxMemoryMb,
       proxyUrl,

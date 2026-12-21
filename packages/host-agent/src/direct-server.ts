@@ -10,6 +10,7 @@ import {
   safeTokenEqual,
 } from "@sandbox-anywhere/mcp";
 import type {
+  BrowserPolicy,
   CommandPolicyConfig,
   McpConnectionInfo,
   MountSpec,
@@ -36,6 +37,7 @@ export interface DirectShareConfig extends SelectDriverOptions {
   mounts: MountSpec[];
   extraBinDirs?: string[];
   network?: NetworkPolicy;
+  browser?: BrowserPolicy;
   limits?: Partial<ResourceLimits>;
   commandPolicy?: CommandPolicyConfig;
   redaction?: RedactionConfig;
@@ -196,6 +198,7 @@ export class DirectShareServer {
         mounts: this.config.mounts,
         extraBinDirs: this.config.extraBinDirs,
         network: this.config.network ?? { mode: "none" },
+        browser: this.config.browser,
         limits: this.config.limits,
         commandPolicy: this.config.commandPolicy,
         redaction: this.config.redaction,
@@ -334,8 +337,16 @@ export class DirectShareServer {
       return Response.json({ error: `Sandbox "${activeSandboxId}" is closed` }, { status: 410 });
     }
 
-    return handleSandboxMcpHttpRequest(req, activeSandboxId, (method, params, options) =>
-      runtime.handleRpc(method, params, options?.signal) as never,
+    const browserInfo = runtime.getInfo().browser;
+    return handleSandboxMcpHttpRequest(
+      req,
+      activeSandboxId,
+      (method, params, options) =>
+        runtime.handleRpc(method, params, options?.signal) as never,
+      {
+        browserEnabled: Boolean(browserInfo?.enabled),
+        browserAllowHeadful: Boolean(browserInfo?.allowHeadful),
+      },
     );
   }
 

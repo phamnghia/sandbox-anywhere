@@ -19,6 +19,10 @@ export interface PreparedSandboxSpec {
   /** Extra host directories exposed read-only and prepended to PATH (e.g. ~/.bun/bin). */
   extraBinDirs?: string[];
   network: NetworkPolicy;
+  /** Additional loopback TCP ports reachable inside the sandbox (e.g. host-agent browser broker on macOS). */
+  extraAllowedLoopbackPorts?: number[];
+  /** Additional host Unix sockets bind-mounted into the sandbox (e.g. host-agent browser broker on Linux bwrap). */
+  extraUnixSockets?: Array<{ hostPath: string; sandboxPath: string }>;
   baseEnv?: Record<string, string>;
   maxMemoryMb?: number;
 }
@@ -36,6 +40,8 @@ export interface PreparedSandboxHandle {
   /** Resolved host bin directories exposed read-only. */
   extraBinDirs?: string[];
   network: NetworkPolicy;
+  extraAllowedLoopbackPorts?: number[];
+  extraUnixSockets?: Array<{ hostPath: string; sandboxPath: string }>;
   baseEnv?: Record<string, string>;
   maxMemoryMb?: number;
   proxyUrl?: string;

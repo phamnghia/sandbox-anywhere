@@ -40,7 +40,14 @@ export async function handleScopedMcpRequest(
     );
   }
 
-  return handleSandboxMcpHttpRequest(req, sandboxId, (method, params, options) =>
-    hub.callSandboxRpc(sandboxId, method, params, options),
+  const browserInfo = sandbox.info?.browser;
+  return handleSandboxMcpHttpRequest(
+    req,
+    sandboxId,
+    (method, params, options) => hub.callSandboxRpc(sandboxId, method, params, options),
+    {
+      browserEnabled: Boolean(browserInfo?.enabled),
+      browserAllowHeadful: Boolean(browserInfo?.allowHeadful),
+    },
   );
 }
