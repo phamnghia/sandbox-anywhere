@@ -10,7 +10,7 @@ Sandbox Anywhere turns any local folder or machine (even behind NAT/firewall) in
 ![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS-lightgrey)
 ![Runtime](https://img.shields.io/badge/runtime-Bun%20%E2%89%A5%201.1.0-black)
 
-[Quick Start](#quick-start) · [How It Works](#how-it-works) · [Installation](#installation) · [Common Recipes](#common-recipes) · [MCP Tools](#available-mcp-tools) · [CLI Reference](#cli-reference) · [Self-Hosting Relay](#self-hosting-the-relay-server) · [Security](#security-overview) · [Troubleshooting](#troubleshooting)
+[Quick Start](#quick-start) · [How It Works](#how-it-works) · [Installation](#installation) · [Common Recipes](#common-recipes) · [Browser Use](#browser-use-automation) · [MCP Tools](#available-mcp-tools) · [CLI Reference](#cli-reference) · [Self-Hosting Relay](#self-hosting-the-relay-server) · [Security](#security-overview) · [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -27,7 +27,7 @@ Sandbox Anywhere gives you a lightweight middle ground using your OS's built-in 
 - **Network deny-by-default:** Outbound network is blocked unless you opt in with `--allow-domain` (filtered by a built-in anti-SSRF proxy) or `--allow-network`.
 - **Automatic secret redaction:** Masks `.env` values, API keys, tokens, PEM keys, passwords, and emails before outputs reach the AI agent or audit logs.
 - **Works behind NAT/firewall:** Outbound WebSocket reverse tunnel or optional Cloudflare Quick Tunnel — no router port forwarding required.
-- **Standard MCP endpoint:** Exposes 12 scoped tools over **MCP Streamable HTTP** secured with a per-sandbox Bearer token.
+- **Standard MCP endpoint:** Exposes 12 core scoped tools (plus up to 5 optional browser automation tools via `--browser`) over **MCP Streamable HTTP** secured with a per-sandbox Bearer token.
 - **Zero-config start:** Auto-requests a non-expiring Relay API key when omitted, or runs fully locally with `--direct`.
 
 ---
@@ -90,6 +90,8 @@ flowchart LR
 - **`cloudflared`** (only needed for `sbaw share --tunnel`):
   - macOS: `brew install cloudflared`
   - Linux: [Cloudflare Downloads](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/)
+- **Chrome / Chromium** (only needed for `--browser isolated` or `--browser cdp`):
+  - Auto-detected from standard macOS/Linux install paths and `PATH`, or pass `--browser-bin <path>`.
 
 ---
 
@@ -300,9 +302,140 @@ sbaw share \
 
 ---
 
+## Browser Use (Automation)
+
+Sandbox Anywhere can optionally give AI agents controlled browser automation (added in `v0.2.0`). Browser actions run through a host-side **Browser Action Broker** authenticated with a per-call random token — scripts execute inside the OS sandbox while Chrome runs under strict domain, loopback, and read-only policies enforced by the host.
+
+Browser tools are **disabled by default** (`--browser off`).
+
+### Browser Modes
+
+| Mode | Flag | Description | Supported In |
+|---|---|---|---|
+| **Off** *(default)* | `--browser off` | Browser MCP tools are hidden. | `share`, `daemon` |
+| **Isolated** | `--browser isolated` | Launches a sandbox-managed Chrome/Chromium instance (headless by default, isolated session profile). Inherits `--allow-domain` when `--browser-allow-domain` is omitted. | `share`, `daemon` |
+| **CDP** | `--browser cdp --browser-cdp-url <url>` | Attaches to an existing local Chrome/Chromium DevTools endpoint. Only loopback hosts (`localhost`, `127.0.0.1`, `::1`) are allowed. | `share` only |
+
+### Common Browser Recipes
+
+**Isolated headless browser with domain allowlist:**
+
+```bash
+sbaw share \
+  --mount ./app:/workspace/app:rw \
+  --allow-domain example.com,*.example.com \
+  --browser isolated
+```
+
+**Separate browser domain allowlist (while keeping shell network off or narrower):**
+
+```bash
+sbaw share \
+  --mount ./app:/workspace/app:rw \
+  --browser isolated \
+  --browser-allow-domain docs.example.com,github.com
+```
+
+**Test a local dev server (allow specific loopback ports only):**
+
+```bash
+sbaw share \
+  --mount ./app:/workspace/app:rw \
+  --browser isolated \
+  --browser-allow-localhost-ports 3000,5173
+```
+
+> Loopback access is blocked unless explicitly listed in `--browser-allow-localhost-ports`. In `LocalNetworkProxy`, allowed loopback hostnames are also verified never to resolve to non-loopback addresses.
+
+**Allow manual login / 2FA (`--browser-allow-headful`):**
+
+```bash
+sbaw share \
+  --mount ./app:/workspace/app:rw \
+  --browser isolated \
+  --browser-allow-domain app.example.com \
+  --browser-allow-headful
+```
+
+This registers the `browser_switch_mode` MCP tool so the agent can switch the isolated browser between `headless` and a visible `headful` window while preserving cookies/localStorage and reopening tabs.
+
+**Read-only browser inspection (no clicks, form edits, or `evaluate`):**
+
+```bash
+sbaw share \
+  --mount ./app:/workspace/app:rw \
+  --browser isolated \
+  --browser-allow-domain example.com \
+  --browser-read-only
+```
+
+**Attach to an existing local Chrome via CDP (`share` mode only):**
+
+1. Start Chrome with remote debugging bound to loopback:
+   ```bash
+   # macOS
+   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+     --remote-debugging-port=9222 \
+     --remote-debugging-address=127.0.0.1 \
+     --user-data-dir=/tmp/sbaw-chrome-profile
+
+   # Linux
+   google-chrome \
+     --remote-debugging-port=9222 \
+     --remote-debugging-address=127.0.0.1 \
+     --user-data-dir=/tmp/sbaw-chrome-profile
+   ```
+2. Run `sbaw share` pointing to the loopback CDP endpoint (and explicitly specify allowed domains/ports):
+   ```bash
+   sbaw share \
+     --mount ./app:/workspace/app:rw \
+     --browser cdp \
+     --browser-cdp-url http://127.0.0.1:9222 \
+     --browser-allow-domain example.com \
+     --browser-allow-localhost-ports 3000
+   ```
+
+> **Note:** `--browser cdp` rejects non-loopback CDP URLs, does not support `--browser-allow-headful`, and is not supported in `daemon` mode.
+
+### Using `browser_script`
+
+Agents can execute multi-step async JavaScript inside the OS sandbox using the injected `browser`, `page`, and captured `console` globals:
+
+```js
+await page.goto("http://127.0.0.1:3000");
+await page.fill('input[name="email"]', "demo@example.com");
+await page.click('button[type="submit"]');
+await page.waitForLoadState("load");
+
+const title = await page.title();
+const snapshot = await page.snapshot();
+await page.screenshot({ fullPage: true, saveTo: "/workspace/app/home.png" });
+
+console.log("Loaded:", title);
+return { title, url: await page.url(), snapshot };
+```
+
+- **Available `browser` methods:** `tabs()`, `newPage(url?)`, `page(tabId)`, `closePage(tabId)`.
+- **Available `page` methods:** `goto`, `reload`, `back`, `forward`, `url`, `title`, `waitForSelector`, `waitForURL`, `waitForLoadState`, `waitForTimeout`, `snapshot`, `text`, `markdown`, `html`, `attribute`, `screenshot`, `consoleLogs`, `networkErrors`, `click`, `fill`, `type`, `press`, `select`, `hover`, `scroll`, `check`, `uncheck`, `setFiles`, `evaluate`, `close`.
+- Screenshots captured via `browser_screenshot` or `page.screenshot()` are returned directly as MCP image content blocks (without base64 bloat in the JSON text payload).
+
+### Default Browser Limits
+
+| Limit | Default |
+|---|---|
+| `maxTabs` | `8` (configurable 1–32 via `--browser-max-tabs`) |
+| `maxActionsPerScript` | `100` |
+| `maxScreenshotsPerScript` | `5` |
+| `maxScreenshotBytes` | `2 MiB` |
+| `maxContentBytes` | `64 KiB` |
+| `defaultTimeoutMs` / `maxTimeoutMs` | `30000` / `120000` |
+| Viewport | `1280 x 720` |
+
+---
+
 ## Available MCP Tools
 
-Every sandbox exposes **12 scoped MCP tools** over Streamable HTTP:
+Every sandbox exposes **12 core scoped MCP tools** over Streamable HTTP:
 
 | Category | Tool | Description |
 |---|---|---|
@@ -318,6 +451,18 @@ Every sandbox exposes **12 scoped MCP tools** over Streamable HTTP:
 | | `edit_file` | Replace exact string occurrences in a file inside a `:rw` mount. |
 | | `list_files` | List files and directories inside `/workspace` (optional `recursive`, `maxEntries`). |
 | | `remove_file` | Delete a file or directory inside a `:rw` mount (optional `recursive`). |
+
+### Optional Browser Tools (when `--browser` is enabled)
+
+When `--browser isolated` or `--browser cdp` is enabled, up to **5 additional tools** are registered:
+
+| Tool | Condition | Description |
+|---|---|---|
+| `browser_script` | `--browser isolated\|cdp` | Run a multi-step async JavaScript script inside the OS sandbox using `browser`, `page`, and `console` via the host Browser Action Broker. |
+| `browser_tabs` | `--browser isolated\|cdp` | List, open (`new`), or close sandbox-owned browser tabs. |
+| `browser_screenshot` | `--browser isolated\|cdp` | Capture a PNG/JPEG screenshot (viewport, `fullPage`, or CSS/`@eN` selector) and return an MCP image block (optional `saveTo` inside a `:rw` mount). |
+| `browser_content` | `--browser isolated\|cdp` | Read page content as `snapshot` (accessibility tree with `@eN` refs, default), `text`, `markdown`, or `html`. |
+| `browser_switch_mode` | `--browser isolated` + `--browser-allow-headful` | Switch the isolated browser between `headless` and visible `headful` windows while preserving the session profile and tabs. |
 
 ---
 
@@ -432,6 +577,14 @@ Both `--flag value` and `--flag=value` syntax are supported.
 | `--relay-api-key <key>` | *(auto-issued)* | Routing API key (or `SANDBOX_ANYWHERE_RELAY_API_KEY` / `SANDBOX_ANYWHERE_API_KEY`) |
 | `--allow-network` | off *(deny-all)* | Allow unrestricted outbound network inside the sandbox |
 | `--allow-domain <csv>` | *(none)* | Allowlist domains via local anti-SSRF proxy (e.g. `github.com,*.npmjs.org`) |
+| `--browser <mode>` | `off` | Enable browser tools: `off`, `isolated`, or `cdp` (`cdp` is `share`-only) |
+| `--browser-cdp-url <url>` | *(none)* | Loopback Chrome CDP endpoint (required when `--browser cdp`) |
+| `--browser-allow-headful` | `false` | Allow `browser_switch_mode` to show/hide isolated browser window (`isolated` mode only) |
+| `--browser-bin <path>` | *(auto-detect)* | Custom Chrome/Chromium executable path for `--browser isolated` |
+| `--browser-allow-domain <csv>` | *(inherits `--allow-domain` in `isolated`)* | Domain allowlist for browser navigation (only `http:` / `https:`) |
+| `--browser-allow-localhost-ports <csv>` | *(none)* | Allow specific loopback ports (e.g. `3000,5173`) for local dev servers |
+| `--browser-read-only` | `false` | Block mutating browser actions (`click`, `fill`, `type`, `press`, `select`, `setFiles`, `evaluate`) |
+| `--browser-max-tabs <n>` | `8` | Max simultaneous sandbox-owned browser tabs (`1`–`32`) |
 | `--allow-bin-dir <dir>` | *(none)* | Expose host CLI directory read-only on `PATH` (repeatable) |
 | `--deny-cmd <regex>` | *(none)* | Block matching bash commands (repeatable; checked before `--allow-cmd`) |
 | `--allow-cmd <regex>` | *(none)* | Require bash commands to match at least one regex (repeatable) |
@@ -498,7 +651,7 @@ Found a vulnerability? Please **do not** open a public issue. Follow [SECURITY.m
 | `@sandbox-anywhere/cli` | `packages/cli` | Standalone `sbaw` / `sandbox-anywhere` CLI wrapper |
 | `@sandbox-anywhere/host-agent` | `packages/host-agent` | Host runtime, `DirectShareServer`, tunnel providers, guardrails, redaction |
 | `@sandbox-anywhere/isolation` | `packages/isolation` | Linux `BubblewrapDriver`, macOS `SeatbeltDriver`, `LocalNetworkProxy` |
-| `@sandbox-anywhere/mcp` | `packages/mcp` | Shared stateless MCP Streamable HTTP handler (12 tools) |
+| `@sandbox-anywhere/mcp` | `packages/mcp` | Shared stateless MCP Streamable HTTP handler (12 core tools + optional browser tools) |
 | `@sandbox-anywhere/relay` | `packages/relay` | Embeddable/standalone Hono + Bun Relay hub & SQLite store |
 | `@sandbox-anywhere/sdk` | `packages/sdk` | TypeScript client (`SandboxAnywhereClient`, `RemoteSandbox`) |
 | `@sandbox-anywhere/protocol` | `packages/protocol` | Shared types, Zod schemas, JSON-RPC 2.0 frames, `--mount` parser |
@@ -539,6 +692,14 @@ Automatic secret redaction is enabled by default. Add custom patterns with `--re
 
 ### Warning when running `--direct --host 0.0.0.0`
 Exposing `--direct` on a non-loopback address serves plain HTTP without TLS. For remote access, prefer the default Relay mode, `--tunnel`, or a TLS-terminating reverse proxy with `--public-url`.
+
+### `No Chrome/Chromium executable found on this host`
+Install Google Chrome or Chromium, or pass the executable path explicitly with `--browser-bin /path/to/chrome`.
+
+### Browser navigation or CDP URL is blocked
+- Only `http:` and `https:` URLs are permitted for navigation.
+- Non-loopback domains must match `--browser-allow-domain` (or `--allow-domain` in `isolated` mode); loopback URLs (`localhost`, `127.0.0.1`, `::1`) require `--browser-allow-localhost-ports`.
+- `--browser-cdp-url` only accepts loopback hosts (`http`/`https`/`ws`/`wss` on `localhost`, `127.0.0.1`, or `::1`).
 
 ---
 
