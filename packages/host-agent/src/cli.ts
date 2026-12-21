@@ -1,7 +1,12 @@
 #!/usr/bin/env bun
 import os from "node:os";
 import { selectIsolationDriver } from "@sandbox-anywhere/isolation";
-import { parseMountFlag, type NetworkPolicy } from "@sandbox-anywhere/protocol";
+import {
+  parseMountFlag,
+  type BrowserMode,
+  type BrowserPolicy,
+  type NetworkPolicy,
+} from "@sandbox-anywhere/protocol";
 import { DirectShareServer } from "./direct-server.js";
 import { formatMcpBanner, formatTunnelLog, type TunnelLogFormat } from "./logger.js";
 import { DEFAULT_RELAY_URL, HostAgent } from "./tunnel-client.js";
@@ -26,6 +31,14 @@ Common options:
   --relay-api-key <key>      Relay routing API key (or set SANDBOX_ANYWHERE_RELAY_API_KEY). If omitted, HostAgent automatically requests an API key from Relay.
   --allow-network            Allow full outbound network inside sandbox (default: deny-all)
   --allow-domain <csv>       Allowlist domains via local proxy (e.g. github.com,*.npmjs.org)
+  --browser <mode>           Enable browser tools: off | isolated | cdp (default: off)
+  --browser-cdp-url <url>    Loopback Chrome CDP endpoint (required when --browser cdp)
+  --browser-allow-headful    Allow agent to call browser_switch_mode to show/hide isolated browser window (default: headless only)
+  --browser-bin <path>       Optional Chrome/Chromium executable path for --browser isolated
+  --browser-allow-domain <csv> Allowlist domains for browser navigation (inherits --allow-domain in isolated mode)
+  --browser-allow-localhost-ports <csv> Allow specific loopback ports (e.g. 3000,5173) for dev servers
+  --browser-read-only        Disallow click/fill/type/press/select/setFiles/evaluate actions
+  --browser-max-tabs <n>     Maximum simultaneous sandbox-owned browser tabs (default: 8)
   --allow-bin-dir <dir>      Expose host toolchain bin dir read-only on PATH (repeatable, e.g. ~/.bun/bin)
   --deny-cmd <regex>         Block matching bash commands (repeatable)
   --allow-cmd <regex>        Only allow commands matching at least one regex (repeatable)
@@ -104,6 +117,63 @@ function buildNetworkPolicy(parsed: ReturnType<typeof parseFlags>): NetworkPolic
   return { mode: "none" };
 }
 
+function buildBrowserPolicy(parsed: ReturnType<typeof parseFlags>): BrowserPolicy | undefined {
+  const rawMode = (parsed.get("browser") ?? "off").trim().toLowerCase();
+  if (rawMode !== "off" && rawMode !== "isolated" && rawMode !== "cdp") {
+    throw new Error(`Invalid --browser "${rawMode}", expected "off", "isolated", or "cdp"`);
+  }
+  const mode = rawMode as BrowserMode;
+  if (mode === "off") return undefined;
+
+  const cdpUrl = parsed.get("browser-cdp-url");
+  if (mode === "cdp" && !cdpUrl) {
+    throw new Error('--browser cdp requires --browser-cdp-url <url> (e.g. http://127.0.0.1:9222)');
+  }
+
+  const allowHeadful = parsed.has("browser-allow-headful");
+  if (mode === "cdp" && allowHeadful) {
+    throw new Error("--browser-allow-headful is only supported with --browser isolated");
+  }
+  const executablePath = parsed.get("browser-bin");
+  const allowedDomains = parsed
+    .getAll("browser-allow-domain")
+    .flatMap((v) => v.split(","))
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowLocalhostPorts = parsed
+    .getAll("browser-allow-localhost-ports")
+    .flatMap((v) => v.split(","))
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((raw) => {
+      const p = Number.parseInt(raw, 10);
+      if (!Number.isInteger(p) || p < 1 || p > 65535) {
+        throw new Error(`Invalid port "${raw}" in --browser-allow-localhost-ports`);
+      }
+      return p;
+    });
+  const readOnly = parsed.has("browser-read-only");
+  const rawMaxTabs = parsed.get("browser-max-tabs");
+  let maxTabs: number | undefined;
+  if (rawMaxTabs !== undefined) {
+    maxTabs = Number.parseInt(rawMaxTabs, 10);
+    if (!Number.isInteger(maxTabs) || maxTabs < 1 || maxTabs > 32) {
+      throw new Error(`Invalid --browser-max-tabs "${rawMaxTabs}", expected integer between 1 and 32`);
+    }
+  }
+
+  return {
+    mode,
+    ...(cdpUrl ? { cdpUrl } : {}),
+    ...(allowHeadful ? { allowHeadful: true } : {}),
+    ...(executablePath ? { executablePath } : {}),
+    ...(allowedDomains.length > 0 ? { allowedDomains } : {}),
+    ...(allowLocalhostPorts.length > 0 ? { allowLocalhostPorts } : {}),
+    ...(readOnly ? { readOnly } : {}),
+    ...(maxTabs !== undefined ? { maxTabs } : {}),
+  };
+}
+
 async function runDoctor(): Promise<void> {
   console.log(`Platform: ${process.platform} (${process.arch})`);
   try {
@@ -161,6 +231,17 @@ export async function runHostAgentCli(argv: string[] = process.argv.slice(2)): P
   }
 
   const network = buildNetworkPolicy(parsed);
+  let browser: BrowserPolicy | undefined;
+  try {
+    browser = buildBrowserPolicy(parsed);
+  } catch (err) {
+    console.error(`Error: ${(err as Error).message}`);
+    process.exit(1);
+  }
+  if (subcommand === "daemon" && browser?.mode === "cdp") {
+    console.error("Error: --browser cdp is not supported in daemon mode (use --browser isolated or share mode).");
+    process.exit(1);
+  }
   const extraBinDirs = parsed.getAll("allow-bin-dir");
   const denyPatterns = parsed.getAll("deny-cmd");
   const allowPatterns = parsed.getAll("allow-cmd");
@@ -252,6 +333,7 @@ export async function runHostAgentCli(argv: string[] = process.argv.slice(2)): P
       mounts,
       ...(extraBinDirs.length > 0 ? { extraBinDirs } : {}),
       network,
+      ...(browser ? { browser } : {}),
       limits,
       commandPolicy,
       redaction,
@@ -274,13 +356,17 @@ export async function runHostAgentCli(argv: string[] = process.argv.slice(2)): P
       },
     });
 
+    let shuttingDown = false;
     const shutdown = async () => {
+      if (shuttingDown) return;
+      shuttingDown = true;
       cliLog("INF", "Initiating graceful shutdown");
       await directServer.stop();
       process.exit(0);
     };
     process.on("SIGINT", () => void shutdown());
     process.on("SIGTERM", () => void shutdown());
+    process.on("SIGHUP", () => void shutdown());
 
     try {
       const started = await directServer.start();
@@ -332,6 +418,7 @@ export async function runHostAgentCli(argv: string[] = process.argv.slice(2)): P
       mounts,
       ...(extraBinDirs.length > 0 ? { extraBinDirs } : {}),
       network,
+      ...(browser ? { browser } : {}),
       limits,
       commandPolicy,
       redaction,
@@ -362,6 +449,7 @@ export async function runHostAgentCli(argv: string[] = process.argv.slice(2)): P
       ...(extraBinDirs.length > 0 ? { extraBinDirs } : {}),
       maxNetworkMode: network.mode,
       allowedDomains: network.allowedDomains,
+      ...(browser ? { browser } : {}),
       ...(maxSandboxes ? { maxSandboxes } : {}),
       limits,
       commandPolicy,
@@ -378,13 +466,17 @@ export async function runHostAgentCli(argv: string[] = process.argv.slice(2)): P
     process.exit(1);
   }
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     cliLog("INF", "Initiating graceful shutdown");
     await agent.stop();
     process.exit(0);
   };
   process.on("SIGINT", () => void shutdown());
   process.on("SIGTERM", () => void shutdown());
+  process.on("SIGHUP", () => void shutdown());
 
   try {
     const started = await agent.start();

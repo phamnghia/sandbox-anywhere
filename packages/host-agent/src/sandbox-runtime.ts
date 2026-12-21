@@ -1,9 +1,15 @@
+import path from "node:path";
 import {
   resolveExecCwd,
   type IsolationDriver,
   type PreparedSandboxHandle,
 } from "@sandbox-anywhere/isolation";
 import {
+  BrowserContentRequestSchema,
+  BrowserScreenshotRequestSchema,
+  BrowserScriptRequestSchema,
+  BrowserSwitchModeRequestSchema,
+  BrowserTabsRequestSchema,
   DEFAULT_RESOURCE_LIMITS,
   EditFileRequestSchema,
   ExecRequestSchema,
@@ -17,6 +23,7 @@ import {
   ReadFileRequestSchema,
   RemoveFileRequestSchema,
   WriteFileRequestSchema,
+  type BrowserPolicy,
   type CommandPolicyConfig,
   type HostAgentMode,
   type MountSpec,
@@ -25,6 +32,11 @@ import {
   type ResourceLimits,
   type SandboxInfo,
 } from "@sandbox-anywhere/protocol";
+import {
+  BrowserController,
+  resolveBrowserPolicy,
+  toBrowserInfoSummary,
+} from "./browser-use/index.js";
 import {
   sandboxEditFile,
   sandboxListFiles,
@@ -45,6 +57,7 @@ export interface CreateSandboxRuntimeOptions {
   allowedRoots?: string[];
   extraBinDirs?: string[];
   network: NetworkPolicy;
+  browser?: BrowserPolicy;
   limits?: Partial<ResourceLimits>;
   commandPolicy?: CommandPolicyConfig;
   redaction?: RedactionConfig;
@@ -63,6 +76,7 @@ export class SandboxRuntime {
   private readonly redactor: SecretRedactor;
   private readonly audit: AuditLogger;
   private readonly procManager: BackgroundProcessManager;
+  private readonly browserController: BrowserController | null;
   private readonly info: SandboxInfo;
   private activeExecs = 0;
   private closed = false;
@@ -78,6 +92,7 @@ export class SandboxRuntime {
     this._sandboxId = newSandboxId;
     this.handle.sandboxId = newSandboxId;
     this.info.sandboxId = newSandboxId;
+    this.browserController?.setSandboxId(newSandboxId);
   }
 
   private constructor(params: {
@@ -89,6 +104,7 @@ export class SandboxRuntime {
     policy: CommandPolicyEnforcer;
     redactor: SecretRedactor;
     audit: AuditLogger;
+    browserController: BrowserController | null;
     info: SandboxInfo;
   }) {
     this._sandboxId = params.sandboxId;
@@ -99,6 +115,7 @@ export class SandboxRuntime {
     this.policy = params.policy;
     this.redactor = params.redactor;
     this.audit = params.audit;
+    this.browserController = params.browserController;
     this.info = params.info;
     this.procManager = new BackgroundProcessManager(params.limits);
   }
@@ -109,17 +126,65 @@ export class SandboxRuntime {
       ...(options.limits ?? {}),
     };
 
-    const handle = await options.driver.prepareSandbox({
-      sandboxId: options.sandboxId,
-      mounts: options.mounts,
-      allowedRoots: options.allowedRoots,
-      extraBinDirs: options.extraBinDirs,
-      network: options.network,
-      baseEnv: options.baseEnv,
-      maxMemoryMb: limits.maxMemoryMb,
+    const redactor = new SecretRedactor(options.redaction, options.baseEnv);
+    const audit = options.auditLogger ?? new AuditLogger({ redactor });
+    const browserPolicy = resolveBrowserPolicy(options.browser, options.network);
+
+    let handleRef: PreparedSandboxHandle | null = null;
+    let browserController: BrowserController | null = null;
+    let brokerIsolation: {
+      extraAllowedLoopbackPorts?: number[];
+      extraUnixSockets?: Array<{ hostPath: string; sandboxPath: string }>;
+    } = {};
+
+    const extraBinDirs = [...(options.extraBinDirs ?? [])];
+    if (browserPolicy.enabled) {
+      const runtimeBinDir = path.dirname(process.execPath);
+      if (!extraBinDirs.includes(runtimeBinDir)) {
+        extraBinDirs.push(runtimeBinDir);
+      }
+      browserController = new BrowserController({
+        sandboxId: options.sandboxId,
+        policy: browserPolicy,
+        driver: options.driver,
+        getHandle: () => {
+          if (!handleRef) throw new Error("Sandbox handle is not initialized yet");
+          return handleRef;
+        },
+        mounts: [],
+        defaultCwd: "",
+        limits,
+        redactor,
+        audit,
+      });
+      brokerIsolation = await browserController.startBroker();
+    }
+
+    let handle: PreparedSandboxHandle;
+    try {
+      handle = await options.driver.prepareSandbox({
+        sandboxId: options.sandboxId,
+        mounts: options.mounts,
+        allowedRoots: options.allowedRoots,
+        extraBinDirs: extraBinDirs.length > 0 ? extraBinDirs : undefined,
+        network: options.network,
+        extraAllowedLoopbackPorts: brokerIsolation.extraAllowedLoopbackPorts,
+        extraUnixSockets: brokerIsolation.extraUnixSockets,
+        baseEnv: options.baseEnv,
+        maxMemoryMb: limits.maxMemoryMb,
+      });
+    } catch (err) {
+      await browserController?.close().catch(() => {});
+      throw err;
+    }
+
+    handleRef = handle;
+    const defaultCwd = handle.mounts[0]!.virtualPath;
+    browserController?.setResolvedContext({
+      mounts: handle.mounts,
+      defaultCwd,
     });
 
-    const defaultCwd = handle.mounts[0]!.virtualPath;
     const hostOs =
       process.platform === "linux"
         ? "linux"
@@ -151,17 +216,17 @@ export class SandboxRuntime {
       redaction: {
         enabled: options.redaction?.enabled !== false,
       },
+      browser: toBrowserInfoSummary(browserPolicy),
       ...(options.metadata ? { metadata: options.metadata } : {}),
       createdAt: new Date().toISOString(),
     };
 
-    const redactor = new SecretRedactor(options.redaction, options.baseEnv);
-    const audit = options.auditLogger ?? new AuditLogger({ redactor });
     audit.log(options.sandboxId, "sandbox.start", {
       driver: info.driver,
       unsafe: info.unsafe,
       mounts: info.mounts,
       network: info.network,
+      ...(browserPolicy.enabled ? { browser: info.browser } : {}),
     });
 
     return new SandboxRuntime({
@@ -173,6 +238,7 @@ export class SandboxRuntime {
       policy: new CommandPolicyEnforcer(options.commandPolicy),
       redactor,
       audit,
+      browserController,
       info,
     });
   }
@@ -413,6 +479,61 @@ export class SandboxRuntime {
         return result;
       }
 
+      case "browser.tabs": {
+        if (!this.browserController) {
+          throw new SandboxAnywhereRpcError(
+            RPC_ERROR_CODES.POLICY_DENIED,
+            "Browser tools are disabled for this sandbox (enable with --browser isolated|cdp)",
+          );
+        }
+        const req = BrowserTabsRequestSchema.parse(rawParams);
+        return this.browserController.handleTabs(req);
+      }
+
+      case "browser.content": {
+        if (!this.browserController) {
+          throw new SandboxAnywhereRpcError(
+            RPC_ERROR_CODES.POLICY_DENIED,
+            "Browser tools are disabled for this sandbox (enable with --browser isolated|cdp)",
+          );
+        }
+        const req = BrowserContentRequestSchema.parse(rawParams ?? {});
+        return this.browserController.handleContent(req);
+      }
+
+      case "browser.screenshot": {
+        if (!this.browserController) {
+          throw new SandboxAnywhereRpcError(
+            RPC_ERROR_CODES.POLICY_DENIED,
+            "Browser tools are disabled for this sandbox (enable with --browser isolated|cdp)",
+          );
+        }
+        const req = BrowserScreenshotRequestSchema.parse(rawParams ?? {});
+        return this.browserController.handleScreenshot(req);
+      }
+
+      case "browser.script": {
+        if (!this.browserController) {
+          throw new SandboxAnywhereRpcError(
+            RPC_ERROR_CODES.POLICY_DENIED,
+            "Browser tools are disabled for this sandbox (enable with --browser isolated|cdp)",
+          );
+        }
+        const req = BrowserScriptRequestSchema.parse(rawParams);
+        return this.browserController.runScript(req, signal);
+      }
+
+      case "browser.switchMode": {
+        if (!this.browserController) {
+          throw new SandboxAnywhereRpcError(
+            RPC_ERROR_CODES.POLICY_DENIED,
+            "Browser tools are disabled for this sandbox (enable with --browser isolated)",
+          );
+        }
+        const req = BrowserSwitchModeRequestSchema.parse(rawParams);
+        return this.browserController.switchMode(req);
+      }
+
       default:
         throw new SandboxAnywhereRpcError(
           RPC_ERROR_CODES.METHOD_NOT_FOUND,
@@ -424,6 +545,7 @@ export class SandboxRuntime {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    await this.browserController?.close().catch(() => {});
     await this.procManager.killAll();
     await this.driver.cleanupSandbox(this.handle);
     this.audit.log(this.sandboxId, "sandbox.close");

@@ -154,6 +154,12 @@ export class BubblewrapDriver implements IsolationDriver {
       mounts,
       ...(extraBinDirs.length > 0 ? { extraBinDirs } : {}),
       network: spec.network,
+      ...(spec.extraAllowedLoopbackPorts && spec.extraAllowedLoopbackPorts.length > 0
+        ? { extraAllowedLoopbackPorts: spec.extraAllowedLoopbackPorts }
+        : {}),
+      ...(spec.extraUnixSockets && spec.extraUnixSockets.length > 0
+        ? { extraUnixSockets: spec.extraUnixSockets }
+        : {}),
       baseEnv: spec.baseEnv,
       maxMemoryMb: spec.maxMemoryMb,
       proxyUrl,
@@ -235,6 +241,15 @@ export class BubblewrapDriver implements IsolationDriver {
       args.push("--bind", proxySocketPath, "/run/sandbox-anywhere/proxy.sock");
       // Bridge loopback 127.0.0.1:18080 inside the isolated netns to the host-side proxy Unix socket
       effectiveCommand = buildLinuxProxyBridgeWrapper(command);
+    }
+
+    if (handle.extraUnixSockets && handle.extraUnixSockets.length > 0) {
+      if (!(handle.network.mode === "allowlist" && proxySocketPath)) {
+        args.push("--dir", "/run/sandbox-anywhere");
+      }
+      for (const sock of handle.extraUnixSockets) {
+        args.push("--bind", sock.hostPath, sock.sandboxPath);
+      }
     }
 
     if (handle.maxMemoryMb && Number.isFinite(handle.maxMemoryMb) && handle.maxMemoryMb > 0) {

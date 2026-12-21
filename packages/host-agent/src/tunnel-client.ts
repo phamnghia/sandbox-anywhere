@@ -15,6 +15,7 @@ import {
   isRpcNotificationFrame,
   isRpcRequestFrame,
   isRpcResponseFrame,
+  type BrowserPolicy,
   type CommandPolicyConfig,
   type HostAgentMode,
   type HostHelloParams,
@@ -54,6 +55,7 @@ export interface EphemeralHostAgentConfig extends SelectDriverOptions {
   mounts: MountSpec[];
   extraBinDirs?: string[];
   network?: NetworkPolicy;
+  browser?: BrowserPolicy;
   limits?: Partial<ResourceLimits>;
   commandPolicy?: CommandPolicyConfig;
   redaction?: RedactionConfig;
@@ -84,6 +86,8 @@ export interface DaemonHostAgentConfig extends SelectDriverOptions {
   maxNetworkMode?: NetworkMode;
   allowedDomains?: string[];
   allowPrivateIps?: boolean;
+  /** Optional host browser policy ceiling for daemon mode (cdp is never exposed to remote spawn requests). */
+  browser?: BrowserPolicy;
   /** Maximum simultaneous dynamic sandboxes hosted by this daemon (default: 16). */
   maxSandboxes?: number;
   limits?: Partial<ResourceLimits>;
@@ -246,6 +250,7 @@ export class HostAgent {
         mounts: this.config.mounts,
         extraBinDirs: this.config.extraBinDirs,
         network: this.config.network ?? { mode: "none" },
+        browser: this.config.browser,
         limits: this.config.limits,
         commandPolicy: this.config.commandPolicy,
         redaction: this.config.redaction,
@@ -630,6 +635,7 @@ export class HostAgent {
     }
 
     const effectiveNetwork = this.validateRequestedNetwork(req.network);
+    const effectiveBrowser = this.validateRequestedBrowser(req.browser, effectiveNetwork);
 
     const runtime = await SandboxRuntime.create({
       sandboxId: req.sandboxId,
@@ -640,6 +646,7 @@ export class HostAgent {
       allowedRoots: this.resolvedAllowedRoots,
       extraBinDirs: this.config.extraBinDirs,
       network: effectiveNetwork,
+      browser: effectiveBrowser,
       limits: this.config.limits,
       commandPolicy: this.config.commandPolicy,
       redaction: this.config.redaction,
@@ -696,6 +703,76 @@ export class HostAgent {
     return {
       mode: desired.mode,
       allowPrivateIps: Boolean(this.config.allowPrivateIps && desired.allowPrivateIps),
+    };
+  }
+
+  /**
+   * Host-side defense in depth for daemon mode: remote requests may never attach to host CDP
+   * and cannot widen browser domains, localhost ports, write access, or headful mode beyond daemon config.
+   */
+  private validateRequestedBrowser(
+    requested:
+      | {
+          mode: "off" | "isolated";
+          allowedDomains?: string[];
+          allowLocalhostPorts?: number[];
+          readOnly?: boolean;
+          allowHeadful?: boolean;
+          maxTabs?: number;
+        }
+      | undefined,
+    effectiveNetwork: NetworkPolicy,
+  ): BrowserPolicy | undefined {
+    if (this.config.mode !== "daemon") return undefined;
+    const hostBrowser = this.config.browser;
+    if (!requested || requested.mode === "off") {
+      return hostBrowser?.mode === "isolated" ? hostBrowser : { mode: "off" };
+    }
+    if (!hostBrowser || hostBrowser.mode !== "isolated") {
+      throw new SandboxAnywhereRpcError(
+        RPC_ERROR_CODES.POLICY_DENIED,
+        'Remote browser mode "isolated" is disabled on this daemon node (start daemon with --browser isolated)',
+      );
+    }
+
+    const hostDomains =
+      hostBrowser.allowedDomains && hostBrowser.allowedDomains.length > 0
+        ? hostBrowser.allowedDomains
+        : effectiveNetwork.mode === "allow-all"
+          ? ["*"]
+          : effectiveNetwork.allowedDomains ?? [];
+    const reqDomains = requested.allowedDomains ?? hostDomains;
+    if (hostDomains.length > 0 && !hostDomains.includes("*")) {
+      for (const d of reqDomains) {
+        if (!isDomainPatternSubset(d, hostDomains)) {
+          throw new SandboxAnywhereRpcError(
+            RPC_ERROR_CODES.POLICY_DENIED,
+            `Requested browser domain "${d}" is not permitted by node browser allowlist`,
+          );
+        }
+      }
+    }
+
+    const hostPorts = new Set(hostBrowser.allowLocalhostPorts ?? []);
+    const reqPorts = requested.allowLocalhostPorts ?? [];
+    for (const p of reqPorts) {
+      if (!hostPorts.has(p)) {
+        throw new SandboxAnywhereRpcError(
+          RPC_ERROR_CODES.POLICY_DENIED,
+          `Requested browser localhost port ${p} is not permitted by node allowlist`,
+        );
+      }
+    }
+
+    return {
+      ...hostBrowser,
+      mode: "isolated",
+      allowedDomains: reqDomains,
+      allowLocalhostPorts:
+        requested.allowLocalhostPorts ?? hostBrowser.allowLocalhostPorts ?? [],
+      readOnly: Boolean(hostBrowser.readOnly || requested.readOnly),
+      allowHeadful: Boolean(hostBrowser.allowHeadful && requested.allowHeadful),
+      maxTabs: Math.min(requested.maxTabs ?? hostBrowser.maxTabs ?? 8, hostBrowser.maxTabs ?? 8),
     };
   }
 

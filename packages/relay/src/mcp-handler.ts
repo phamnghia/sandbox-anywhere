@@ -26,7 +26,14 @@ export async function handleScopedMcpRequest(
     return Response.json({ error: `Sandbox "${sandboxId}" is closed` }, { status: 410 });
   }
 
-  return handleSandboxMcpHttpRequest(req, sandboxId, (method, params, options) =>
-    hub.callSandboxRpc(sandboxId, method, params, options),
+  const browserInfo = sandbox.info?.browser;
+  return handleSandboxMcpHttpRequest(
+    req,
+    sandboxId,
+    (method, params, options) => hub.callSandboxRpc(sandboxId, method, params, options),
+    {
+      browserEnabled: Boolean(browserInfo?.enabled),
+      browserAllowHeadful: Boolean(browserInfo?.allowHeadful),
+    },
   );
 }

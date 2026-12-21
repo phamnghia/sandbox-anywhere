@@ -1,4 +1,14 @@
 import type {
+  BrowserContentRequest,
+  BrowserContentResult,
+  BrowserScreenshotRequest,
+  BrowserScreenshotResult,
+  BrowserScriptRequest,
+  BrowserScriptResult,
+  BrowserSwitchModeRequest,
+  BrowserSwitchModeResult,
+  BrowserTabsRequest,
+  BrowserTabsResult,
   EditFileRequest,
   EditFileResult,
   ExecRequest,
@@ -136,6 +146,11 @@ export interface RpcMethodMap {
   "fs.edit": { params: EditFileRequest; result: EditFileResult };
   "fs.list": { params: ListFilesRequest; result: { path: string; entries: FileEntry[] } };
   "fs.remove": { params: RemoveFileRequest; result: { path: string; removed: true } };
+  "browser.script": { params: BrowserScriptRequest; result: BrowserScriptResult };
+  "browser.tabs": { params: BrowserTabsRequest; result: BrowserTabsResult };
+  "browser.screenshot": { params: BrowserScreenshotRequest; result: BrowserScreenshotResult };
+  "browser.content": { params: BrowserContentRequest; result: BrowserContentResult };
+  "browser.switchMode": { params: BrowserSwitchModeRequest; result: BrowserSwitchModeResult };
   "node.spawnSandbox": { params: SpawnSandboxRequest; result: SandboxInfo };
   "node.destroySandbox": { params: { sandboxId: string }; result: { destroyed: true } };
 }
