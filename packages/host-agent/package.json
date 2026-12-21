@@ -1,6 +1,6 @@
 {
   "name": "@sandbox-anywhere/host-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Host runtime for Sandbox Anywhere — OS-isolated sandboxes with Relay reverse tunnel, direct HTTP MCP, cloudflared quick tunnel, guardrails, and secret redaction.",
   "type": "module",
   "license": "MIT",

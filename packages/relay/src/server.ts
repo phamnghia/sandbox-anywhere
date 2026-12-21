@@ -8,6 +8,7 @@ import {
   type NetworkPolicy,
   type RpcMethodMap,
   type RpcMethodName,
+  type SandboxStatus,
 } from "@sandbox-anywhere/protocol";
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
@@ -497,7 +498,7 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
       nodes: nodes.map((n) => ({
         nodeId: n.nodeId,
         apiKeyId: n.apiKeyId,
-        status: n.status,
+        status: n.status === "online" && hub.hasLiveNode(n.nodeId) ? "online" : "offline",
         capabilities: n.capabilities,
         connectedAt: new Date(n.connectedAt).toISOString(),
         lastSeenAt: new Date(n.lastSeenAt).toISOString(),
@@ -510,7 +511,7 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
     const sandboxes = await store.listSandboxesByApiKey(c.get("apiKey").keyId);
     return c.json({
       sandboxes: sandboxes.map((s) =>
-        sanitizeSandboxRecord(s, buildMcpConnection(s.sandboxId, s.mcpToken, origin)),
+        sanitizeSandboxRecord(s, buildMcpConnection(s.sandboxId, s.mcpToken, origin), hub),
       ),
     });
   });
@@ -526,7 +527,7 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
     const created = await createSandboxOnNode({ ...body, apiKeyId }, origin);
     return c.json(
       {
-        sandbox: sanitizeSandboxRecord(created.sandbox, created.mcp),
+        sandbox: sanitizeSandboxRecord(created.sandbox, created.mcp, hub),
         mcp: created.mcp,
       },
       201,
@@ -542,7 +543,7 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
     }
     const mcp = buildMcpConnection(sbx.sandboxId, sbx.mcpToken, origin);
     return c.json({
-      sandbox: sanitizeSandboxRecord(sbx, mcp),
+      sandbox: sanitizeSandboxRecord(sbx, mcp, hub),
       mcp,
     });
   });
@@ -572,7 +573,7 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
     }
     const mcp = buildMcpConnection(sbx.sandboxId, sbx.mcpToken, origin);
     return c.json({
-      sandbox: sanitizeSandboxRecord(sbx, mcp),
+      sandbox: sanitizeSandboxRecord(sbx, mcp, hub),
       mcp,
     });
   });
@@ -652,13 +653,15 @@ function sanitizeApiKeyRecord(record: ApiKeyRecord): SanitizedApiKey {
   };
 }
 
-function sanitizeSandboxRecord(record: SandboxRecord, mcp: McpConnectionInfo) {
+function sanitizeSandboxRecord(record: SandboxRecord, mcp: McpConnectionInfo, hub: TunnelHub) {
+  const status: SandboxStatus =
+    record.status === "ready" && !hub.hasLiveConnection(record) ? "disconnected" : record.status;
   return {
     sandboxId: record.sandboxId,
     apiKeyId: record.apiKeyId,
     mode: record.mode,
     nodeId: record.nodeId,
-    status: record.status,
+    status,
     info: record.info,
     metadata: record.metadata,
     mcpUrl: mcp.url,

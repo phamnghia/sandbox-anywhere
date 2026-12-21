@@ -327,6 +327,108 @@ export function describeAuditEvent(event: AuditEvent): {
         },
       };
 
+    case "browser.launch":
+    case "browser.connect":
+      return {
+        level: "INF",
+        message: event.event,
+        fields: {
+          ...base,
+          mode: d.mode,
+          ...(d.headless !== undefined ? { headless: d.headless } : {}),
+        },
+      };
+
+    case "browser.navigate":
+      return {
+        level: "INF",
+        message: "browser.navigate",
+        fields: {
+          ...base,
+          tab: d.tabId,
+          url: d.url,
+        },
+      };
+
+    case "browser.content":
+      return {
+        level: "INF",
+        message: "browser.content",
+        fields: {
+          ...base,
+          tab: d.tabId,
+          format: d.format,
+          url: d.url,
+          ...(d.truncated ? { truncated: true } : {}),
+        },
+      };
+
+    case "browser.screenshot":
+      return {
+        level: "INF",
+        message: "browser.screenshot",
+        fields: {
+          ...base,
+          tab: d.tabId,
+          name: d.name,
+          mime: d.mimeType,
+          bytes: d.bytes,
+          url: d.url,
+          ...(d.savedPath ? { saved: d.savedPath } : {}),
+        },
+      };
+
+    case "browser.script.start":
+      return {
+        level: "INF",
+        message: "browser.script",
+        fields: {
+          ...base,
+          tab: d.tabId,
+          codeBytes: d.codeBytes,
+          timeoutMs: d.timeoutMs,
+        },
+      };
+
+    case "browser.script.done":
+      return {
+        level: d.ok ? "INF" : "WRN",
+        message: "browser.script.done",
+        fields: {
+          ...base,
+          ok: d.ok,
+          tab: d.tabId,
+          actions: d.actionsCount,
+          screenshots: d.screenshots,
+          durationMs: d.durationMs,
+          ...(d.timedOut ? { timedOut: true } : {}),
+        },
+      };
+
+    case "browser.proxy_blocked":
+      return {
+        level: "WRN",
+        message: "browser.proxy_blocked",
+        fields: {
+          ...base,
+          host: d.host,
+          port: d.port,
+          reason: d.reason,
+        },
+      };
+
+    case "browser.switch_mode":
+      return {
+        level: d.mode === "headful" ? "WRN" : "INF",
+        message: "browser.switch_mode",
+        fields: {
+          ...base,
+          mode: d.mode,
+          ...(d.reason ? { reason: d.reason } : {}),
+          tabs: d.tabsToRestore,
+        },
+      };
+
     case "policy.denied":
       return {
         level: "WRN",

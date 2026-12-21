@@ -52,9 +52,17 @@ function formatToolError(err: unknown) {
   };
 }
 
+export interface SandboxMcpServerOptions {
+  /** Register browser_script, browser_tabs, browser_screenshot, and browser_content tools. */
+  browserEnabled?: boolean;
+  /** Also register browser_switch_mode (requires isolated browser mode with --browser-allow-headful). */
+  browserAllowHeadful?: boolean;
+}
+
 export function createScopedSandboxMcpServer(
   sandboxId: string,
   callRpc: SandboxRpcCaller,
+  options: SandboxMcpServerOptions = {},
 ): McpServer {
   const server = new McpServer({
     name: `sandbox-anywhere-sandbox-${sandboxId}`,
@@ -311,6 +319,185 @@ export function createScopedSandboxMcpServer(
     },
   );
 
+  if (options.browserEnabled) {
+    server.registerTool(
+      "browser_script",
+      {
+        description:
+          "Run a multi-step async JavaScript script inside the OS sandbox to control the browser via the host Browser Action Broker. Globals available: `browser` (tabs, newPage, page, closePage), `page` (goto, reload, back, forward, url, title, waitForSelector, waitForURL, waitForLoadState, waitForTimeout, snapshot, text, markdown, html, attribute, screenshot, consoleLogs, networkErrors, click, fill, type, press, select, hover, scroll, check, uncheck, setFiles, evaluate, close), and captured `console`. Screenshots captured by `page.screenshot()` are attached directly as image blocks.",
+        inputSchema: {
+          code: z
+            .string()
+            .min(1)
+            .describe("Async JavaScript body using `page`, `browser`, and `console`"),
+          tabId: z
+            .string()
+            .min(1)
+            .optional()
+            .describe("Optional sandbox-owned tabId to bind as `page`"),
+          timeoutMs: z
+            .number()
+            .int()
+            .positive()
+            .optional()
+            .describe("Script timeout in milliseconds"),
+        },
+      },
+      async (args, extra) => {
+        try {
+          const result = await callRpc("browser.script", args, { signal: extra.signal });
+          const { screenshots, ...meta } = result;
+          const summary = {
+            ...meta,
+            screenshots: screenshots.map(({ base64: _b64, ...s }) => s),
+          };
+          const content: Array<
+            | { type: "text"; text: string }
+            | { type: "image"; data: string; mimeType: string }
+          > = [{ type: "text", text: JSON.stringify(summary, null, 2) }];
+          for (const shot of screenshots) {
+            content.push({
+              type: "image",
+              data: shot.base64,
+              mimeType: shot.mimeType,
+            });
+          }
+          return {
+            ...(result.ok ? {} : { isError: true }),
+            content,
+          };
+        } catch (err) {
+          return formatToolError(err);
+        }
+      },
+    );
+
+    server.registerTool(
+      "browser_tabs",
+      {
+        description: "List, open, or close browser tabs owned by this sandbox.",
+        inputSchema: {
+          action: z.enum(["list", "new", "close"]),
+          tabId: z.string().min(1).optional().describe('Required when action is "close"'),
+          url: z.string().min(1).optional().describe('Optional initial URL when action is "new"'),
+        },
+      },
+      async (args) => {
+        try {
+          const result = await callRpc("browser.tabs", args);
+          return formatToolResult(result);
+        } catch (err) {
+          return formatToolError(err);
+        }
+      },
+    );
+
+    server.registerTool(
+      "browser_screenshot",
+      {
+        description:
+          "Capture a screenshot of the active sandbox browser tab (or a specific selector/fullPage). Returns metadata and an MCP image content block.",
+        inputSchema: {
+          tabId: z.string().min(1).optional(),
+          selector: z
+            .string()
+            .min(1)
+            .optional()
+            .describe("Optional CSS selector or snapshot ref (e.g. @e1) to clip"),
+          fullPage: z.boolean().optional(),
+          format: z.enum(["png", "jpeg"]).optional(),
+          quality: z.number().int().min(10).max(100).optional(),
+          name: z.string().min(1).max(120).optional(),
+          saveTo: z
+            .string()
+            .min(1)
+            .optional()
+            .describe("Optional path inside a read-write /workspace/<alias> mount"),
+        },
+      },
+      async (args) => {
+        try {
+          const result = await callRpc("browser.screenshot", args);
+          const { base64, ...shotMeta } = result.screenshot;
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(
+                  {
+                    tabId: result.tabId,
+                    url: result.url,
+                    title: result.title,
+                    screenshot: shotMeta,
+                  },
+                  null,
+                  2,
+                ),
+              },
+              {
+                type: "image" as const,
+                data: base64,
+                mimeType: result.screenshot.mimeType,
+              },
+            ],
+          };
+        } catch (err) {
+          return formatToolError(err);
+        }
+      },
+    );
+
+    server.registerTool(
+      "browser_content",
+      {
+        description:
+          "Read the current page content without writing a script. Formats: snapshot (accessibility tree with @eN refs, default), text, markdown, or html.",
+        inputSchema: {
+          tabId: z.string().min(1).optional(),
+          format: z.enum(["snapshot", "text", "markdown", "html"]).optional(),
+          selector: z.string().min(1).optional(),
+          maxNodes: z.number().int().positive().max(1000).optional(),
+          offset: z.number().int().nonnegative().optional(),
+          limit: z.number().int().positive().max(512 * 1024).optional(),
+        },
+      },
+      async (args) => {
+        try {
+          const result = await callRpc("browser.content", args);
+          return formatToolResult(result);
+        } catch (err) {
+          return formatToolError(err);
+        }
+      },
+    );
+
+    if (options.browserAllowHeadful) {
+      server.registerTool(
+        "browser_switch_mode",
+        {
+          description:
+            "Switch the isolated browser between headless and visible (headful) window while preserving the session profile (cookies/localStorage) and reopening tabs. Use headful when the user must see the browser to sign in, complete 2FA, or inspect something manually, then switch back to headless.",
+          inputSchema: {
+            mode: z.enum(["headless", "headful"]),
+            reason: z
+              .string()
+              .max(500)
+              .optional()
+              .describe("Short explanation shown in host logs when opening/hiding the window"),
+          },
+        },
+        async (args) => {
+          try {
+            const result = await callRpc("browser.switchMode", args);
+            return formatToolResult(result);
+          } catch (err) {
+            return formatToolError(err);
+          }
+        },
+      );
+    }
+  }
+
   return server;
 }
 
@@ -318,13 +505,14 @@ export async function handleSandboxMcpHttpRequest(
   req: Request,
   sandboxId: string,
   callRpc: SandboxRpcCaller,
+  options: SandboxMcpServerOptions = {},
 ): Promise<Response> {
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
   });
 
-  const mcpServer = createScopedSandboxMcpServer(sandboxId, callRpc);
+  const mcpServer = createScopedSandboxMcpServer(sandboxId, callRpc, options);
   await mcpServer.connect(transport);
 
   try {

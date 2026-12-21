@@ -1,6 +1,6 @@
 {
   "name": "@sandbox-anywhere/sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "TypeScript SDK for Sandbox Anywhere — manage API keys, nodes, dynamic sandboxes, background processes, and scoped MCP connections.",
   "type": "module",
   "license": "MIT",

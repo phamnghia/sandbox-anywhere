@@ -1,6 +1,6 @@
 {
   "name": "@sandbox-anywhere/relay",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Embeddable and standalone Hono + Bun reverse-tunnel hub and scoped MCP Streamable HTTP server for Sandbox Anywhere.",
   "type": "module",
   "license": "MIT",

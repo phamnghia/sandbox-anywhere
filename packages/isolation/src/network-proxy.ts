@@ -8,6 +8,8 @@ export const DEFAULT_CONNECT_PORTS = [443, 80] as const;
 export interface DomainProxyOptions {
   allowedDomains: string[];
   allowPrivateIps?: boolean;
+  /** Explicitly allowed loopback TCP ports (e.g. [3000, 5173]) when host is localhost/127.0.0.1/::1. */
+  allowedLoopbackPorts?: number[];
   /** Allowed destination ports for HTTP CONNECT tunnels (default: [443, 80]). */
   allowedConnectPorts?: number[];
   /** Maximum simultaneous client connections accepted by the proxy (default: 64). */
@@ -222,17 +224,53 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   return true;
 }
 
+function isExplicitLoopbackHost(rawHostname: string): boolean {
+  const h = stripBracketsAndZone(rawHostname).replace(/\.$/, "");
+  return h === "localhost" || h === "127.0.0.1" || h === "::1";
+}
+
+function isLoopbackIp(ip: string): boolean {
+  const cleaned = stripBracketsAndZone(ip);
+  if (net.isIPv4(cleaned)) {
+    return cleaned.startsWith("127.");
+  }
+  const h = parseIpv6Hextets(cleaned);
+  if (!h) return false;
+  const allZeroPrefix6 =
+    h[0] === 0 && h[1] === 0 && h[2] === 0 && h[3] === 0 && h[4] === 0 && h[5] === 0;
+  if (allZeroPrefix6 && h[6] === 0 && h[7] === 1) return true;
+  if (
+    h[0] === 0 &&
+    h[1] === 0 &&
+    h[2] === 0 &&
+    h[3] === 0 &&
+    h[4] === 0 &&
+    h[5] === 0xffff
+  ) {
+    return ((h[6]! >> 8) & 0xff) === 127;
+  }
+  return false;
+}
+
 async function resolveAndValidateUpstream(
   rawHostname: string,
+  port: number,
   allowedDomains: string[],
   allowPrivateIps: boolean,
+  allowedLoopbackPorts: Set<number>,
 ): Promise<{ allowed: true; ip: string; family: 4 | 6 } | { allowed: false; reason: string }> {
   const hostname = stripBracketsAndZone(rawHostname);
-  if (!isDomainAllowed(hostname, allowedDomains)) {
+  const explicitLoopbackAllowed =
+    isExplicitLoopbackHost(hostname) && allowedLoopbackPorts.has(port);
+
+  if (!explicitLoopbackAllowed && !isDomainAllowed(hostname, allowedDomains)) {
     return { allowed: false, reason: `Domain "${hostname}" is not in allowedDomains` };
   }
 
   if (net.isIP(hostname)) {
+    if (explicitLoopbackAllowed && isLoopbackIp(hostname)) {
+      return { allowed: true, ip: hostname, family: net.isIPv6(hostname) ? 6 : 4 };
+    }
     if (!allowPrivateIps && isPrivateOrReservedIp(hostname)) {
       return { allowed: false, reason: `Target IP "${hostname}" is private or reserved` };
     }
@@ -251,6 +289,21 @@ async function resolveAndValidateUpstream(
 
   if (records.length === 0) {
     return { allowed: false, reason: `No DNS records for "${hostname}"` };
+  }
+
+  if (explicitLoopbackAllowed) {
+    const loopbackRec = records.find((r) => isLoopbackIp(r.address));
+    if (loopbackRec && records.every((r) => isLoopbackIp(r.address))) {
+      return {
+        allowed: true,
+        ip: loopbackRec.address,
+        family: loopbackRec.family === 6 ? 6 : 4,
+      };
+    }
+    return {
+      allowed: false,
+      reason: `Loopback host "${hostname}" resolved to a non-loopback address`,
+    };
   }
 
   if (!allowPrivateIps) {
@@ -282,12 +335,18 @@ export class LocalNetworkProxy {
   private endpoint: { type: "tcp"; host: string; port: number } | { type: "unix"; path: string } | null = null;
   private readonly options: DomainProxyOptions;
   private readonly allowedConnectPorts: Set<number>;
+  private readonly allowedLoopbackPorts: Set<number>;
   private readonly maxConnections: number;
   private readonly socketTimeoutMs: number;
 
   constructor(options: DomainProxyOptions) {
     this.options = options;
     this.allowedConnectPorts = new Set(options.allowedConnectPorts ?? DEFAULT_CONNECT_PORTS);
+    this.allowedLoopbackPorts = new Set(
+      (options.allowedLoopbackPorts ?? []).filter(
+        (p) => Number.isInteger(p) && p >= 1 && p <= 65535,
+      ),
+    );
     this.maxConnections = options.maxConnections ?? 64;
     this.socketTimeoutMs = options.socketTimeoutMs ?? 30_000;
   }
@@ -375,7 +434,10 @@ export class LocalNetworkProxy {
       return;
     }
 
-    if (!this.allowedConnectPorts.has(port)) {
+    const isAllowedLoopbackPort =
+      isExplicitLoopbackHost(hostname) && this.allowedLoopbackPorts.has(port);
+
+    if (!this.allowedConnectPorts.has(port) && !isAllowedLoopbackPort) {
       const reason = `CONNECT destination port ${port} is not permitted`;
       this.options.onDecision?.({ host: hostname, port, method: "CONNECT", allowed: false, reason });
       clientSocket.write(
@@ -387,8 +449,10 @@ export class LocalNetworkProxy {
 
     const decision = await resolveAndValidateUpstream(
       hostname,
+      port,
       this.options.allowedDomains,
       Boolean(this.options.allowPrivateIps),
+      this.allowedLoopbackPorts,
     );
 
     this.options.onDecision?.({
@@ -461,8 +525,10 @@ export class LocalNetworkProxy {
     const port = targetUrl.port ? Number.parseInt(targetUrl.port, 10) : 80;
     const decision = await resolveAndValidateUpstream(
       hostname,
+      port,
       this.options.allowedDomains,
       Boolean(this.options.allowPrivateIps),
+      this.allowedLoopbackPorts,
     );
 
     this.options.onDecision?.({
