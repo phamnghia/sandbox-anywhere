@@ -1,6 +1,6 @@
 {
   "name": "@sandbox-anywhere/protocol",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shared TypeScript types, JSON-RPC 2.0 tunnel frames, Zod schemas, error codes, and --mount parser for Sandbox Anywhere.",
   "type": "module",
   "license": "MIT",

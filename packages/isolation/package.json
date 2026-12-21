@@ -1,6 +1,6 @@
 {
   "name": "@sandbox-anywhere/isolation",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "OS-native isolation drivers (Linux bubblewrap / macOS Seatbelt) and anti-SSRF domain allowlist proxy for Sandbox Anywhere.",
   "type": "module",
   "license": "MIT",

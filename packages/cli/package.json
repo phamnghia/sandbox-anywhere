@@ -1,6 +1,6 @@
 {
   "name": "@sandbox-anywhere/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "CLI for Sandbox Anywhere — expose OS-isolated host sandboxes (Linux bwrap / macOS Seatbelt) to AI agents over MCP Streamable HTTP.",
   "type": "module",
   "license": "MIT",

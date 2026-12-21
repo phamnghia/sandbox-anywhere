@@ -1,6 +1,6 @@
 {
   "name": "@sandbox-anywhere/mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shared stateless MCP Streamable HTTP handler and Bearer auth helpers for Sandbox Anywhere (12 scoped sandbox tools).",
   "type": "module",
   "license": "MIT",

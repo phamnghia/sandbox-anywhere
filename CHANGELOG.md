@@ -5,6 +5,48 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
+### Added
+
+#### Browser Automation & CDP Support (`@sandbox-anywhere/host-agent`, `@sandbox-anywhere/mcp`, `@sandbox-anywhere/protocol`)
+
+- **Browser Action Broker & CDP client** (`packages/host-agent/src/browser-use/`): added `controller`, `cdp-client`, `policy`, and `runner-source` supporting both host-managed isolated browsers and loopback Chrome CDP attachment.
+- **New `sbaw` CLI flags** for browser control:
+  - `--browser <mode>` (`off` | `isolated` | `cdp`, default `off`)
+  - `--browser-cdp-url <url>` (loopback Chrome CDP endpoint required for `--browser cdp`)
+  - `--browser-allow-headful` (allow switching an isolated browser between headless and headful)
+  - `--browser-bin <path>` (optional Chrome/Chromium executable path for `--browser isolated`)
+  - `--browser-allow-domain <csv>` (domain allowlist for browser navigation; inherits `--allow-domain` in `isolated` mode)
+  - `--browser-allow-localhost-ports <csv>` (allow specific loopback ports for local dev servers)
+  - `--browser-read-only` (block mutating actions: click, fill, type, press, select, `setFiles`, `evaluate`)
+  - `--browser-max-tabs <n>` (limit simultaneous sandbox-owned tabs, 1–32, default 8)
+- **Browser MCP tools** (registered conditionally via `SandboxMcpServerOptions` when `browserEnabled` is true): `browser_script`, `browser_tabs`, `browser_screenshot`, `browser_content`, and `browser_switch_mode` (when `browserAllowHeadful` is enabled).
+- **Protocol RPC methods & schemas**: added `browser.script`, `browser.tabs`, `browser.screenshot`, `browser.content`, and `browser.switchMode` with corresponding request/result types and Zod schemas (backward-compatible).
+- **Audit & tunnel logging**: added structured event descriptions for `browser.launch`, `browser.connect`, `browser.navigate`, `browser.content`, `browser.screenshot`, `browser.script.start`, `browser.script.done`, `browser.proxy_blocked`, and `browser.switch_mode`.
+- **Isolation driver & proxy support** (`@sandbox-anywhere/isolation`): added optional `extraAllowedLoopbackPorts` and `extraUnixSockets` on `PreparedSandboxSpec`/`PreparedSandboxHandle` (supported in both Linux `bwrap` and macOS `Seatbelt`), and explicit loopback-port allowlisting in `LocalNetworkProxy` (while verifying loopback hostnames never resolve to non-loopback addresses).
+- **Regression tests**: added `tests/browser-tools.test.ts` and `tests/relay-mcp-offline.test.ts`.
+
+#### Monorepo Packaging & CLI (`@sandbox-anywhere/cli`)
+
+- **Published `@sandbox-anywhere/cli` package**: added dedicated CLI workspace package exposing the `sbaw` and `sandbox-anywhere` bins.
+- **npm publish readiness**: added `tsconfig.build.json`, `dist` build/prepublish scripts, and package metadata across all 7 monorepo packages, plus root `build`, `publish:dry-run`, and `publish:all` scripts.
+
+### Fixed
+
+#### Relay Offline & Disconnected Sandbox Handling (`@sandbox-anywhere/relay`)
+
+- **Live WebSocket state tracking** (`TunnelHub`): added `hasLiveNode()` and verified `readyState === 1` (OPEN) in `hasLiveConnection()`, avoiding stale online/ready status when a socket has closed or is disconnecting.
+- **Scoped MCP HTTP `503` responses**: `handleScopedMcpRequest` now returns `503` with clear messages when a sandbox is `pending` (not connected yet) or offline / missing a live connection, before invoking the MCP handler.
+- **Stale socket disconnect guards**: guarded `sandboxToSocket` and `nodeToSocket` cleanup so closing an old socket no longer overwrites the status of a newer active connection.
+- **Daemon fresh session cleanup**: on a fresh daemon session (non-resume), previously orphaned non-closed sandboxes for that node are marked `closed` instead of lingering indefinitely; resumed sessions continue restoring `disconnected` sandboxes to `ready`.
+- **Live status reporting in REST API**: `GET /v1/nodes` and sandbox endpoints now derive effective `online`/`offline` and `ready`/`disconnected` statuses from live hub connections.
+
+### Changed
+
+- Updated `README.md` documentation and added `bun run build` step to `.github/workflows/ci.yml`.
+- Updated `handleScopedMcpRequest` in `@sandbox-anywhere/relay` to pass sandbox `browserEnabled` and `browserAllowHeadful` flags to `handleSandboxMcpHttpRequest` after checking sandbox liveness.
+
 ## [0.1.0] - 2026-12-20
 
 Initial open-source release of **Sandbox Anywhere** — an OS-isolated host sandbox and scoped MCP Streamable HTTP library/CLI for Linux and macOS.
