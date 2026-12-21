@@ -23,6 +23,7 @@ const MAX_WS_FRAME_BYTES = 8 * 1024 * 1024;
 export interface TunnelSocketLike {
   send(data: string): void;
   close(code?: number, reason?: string): void;
+  readyState?: number;
   data?: { origin?: string } | unknown;
 }
 
@@ -179,24 +180,24 @@ export class TunnelHub {
     if (conn.mode === "ephemeral" && conn.sandboxId) {
       if (this.sandboxToSocket.get(conn.sandboxId) === socket) {
         this.sandboxToSocket.delete(conn.sandboxId);
-      }
-      const existing = await this.store.getSandbox(conn.sandboxId).catch(() => undefined);
-      if (existing && existing.status !== "closed") {
-        existing.status = "disconnected";
-        existing.updatedAt = Date.now();
-        await this.store.upsertSandbox(existing).catch(() => {});
+        const existing = await this.store.getSandbox(conn.sandboxId).catch(() => undefined);
+        if (existing && existing.status !== "closed") {
+          existing.status = "disconnected";
+          existing.updatedAt = Date.now();
+          await this.store.upsertSandbox(existing).catch(() => {});
+        }
       }
     } else if (conn.mode === "daemon" && conn.nodeId) {
       if (this.nodeToSocket.get(conn.nodeId) === socket) {
         this.nodeToSocket.delete(conn.nodeId);
-      }
-      await this.store.setNodeOffline(conn.nodeId).catch(() => {});
-      const sandboxes = await this.store.listSandboxes().catch(() => []);
-      for (const sbx of sandboxes) {
-        if (sbx.nodeId === conn.nodeId && sbx.status === "ready") {
-          sbx.status = "disconnected";
-          sbx.updatedAt = Date.now();
-          await this.store.upsertSandbox(sbx).catch(() => {});
+        await this.store.setNodeOffline(conn.nodeId).catch(() => {});
+        const sandboxes = await this.store.listSandboxes().catch(() => []);
+        for (const sbx of sandboxes) {
+          if (sbx.nodeId === conn.nodeId && sbx.status === "ready") {
+            sbx.status = "disconnected";
+            sbx.updatedAt = Date.now();
+            await this.store.upsertSandbox(sbx).catch(() => {});
+          }
         }
       }
     }
@@ -482,11 +483,18 @@ export class TunnelHub {
           lastSeenAt: now,
         });
 
-        // Mark previously disconnected sandboxes on this node as ready again on resume
+        // On resume, restore disconnected sandboxes; on a fresh daemon session, close orphaned ones
         const nodeSandboxes = await this.store.listSandboxesByApiKey(ownerApiKeyId);
         for (const sbx of nodeSandboxes) {
-          if (sbx.nodeId === caps.nodeId && sbx.status === "disconnected") {
-            sbx.status = "ready";
+          if (sbx.nodeId !== caps.nodeId) continue;
+          if (matchesExistingSession) {
+            if (sbx.status === "disconnected") {
+              sbx.status = "ready";
+              sbx.updatedAt = now;
+              await this.store.upsertSandbox(sbx);
+            }
+          } else if (sbx.status !== "closed") {
+            sbx.status = "closed";
             sbx.updatedAt = now;
             await this.store.upsertSandbox(sbx);
           }
@@ -545,11 +553,19 @@ export class TunnelHub {
     }
   }
 
+  hasLiveNode(nodeId: string): boolean {
+    const socket = this.nodeToSocket.get(nodeId);
+    if (!socket) return false;
+    return socket.readyState === undefined || socket.readyState === 1;
+  }
+
   hasLiveConnection(record: SandboxRecord): boolean {
     if (record.mode === "daemon" && record.nodeId) {
-      return this.nodeToSocket.has(record.nodeId);
+      return this.hasLiveNode(record.nodeId);
     }
-    return this.sandboxToSocket.has(record.sandboxId);
+    const socket = this.sandboxToSocket.get(record.sandboxId);
+    if (!socket) return false;
+    return socket.readyState === undefined || socket.readyState === 1;
   }
 
   async waitForSandboxReady(sandboxId: string, timeoutMs = 60_000): Promise<SandboxRecord> {

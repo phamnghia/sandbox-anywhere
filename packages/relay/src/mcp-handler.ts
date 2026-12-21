@@ -26,6 +26,20 @@ export async function handleScopedMcpRequest(
     return Response.json({ error: `Sandbox "${sandboxId}" is closed` }, { status: 410 });
   }
 
+  if (sandbox.status === "pending") {
+    return Response.json(
+      { error: `Sandbox "${sandboxId}" is not connected yet` },
+      { status: 503 },
+    );
+  }
+
+  if (sandbox.status !== "ready" || !hub.hasLiveConnection(sandbox)) {
+    return Response.json(
+      { error: `Sandbox "${sandboxId}" is currently offline` },
+      { status: 503 },
+    );
+  }
+
   return handleSandboxMcpHttpRequest(req, sandboxId, (method, params, options) =>
     hub.callSandboxRpc(sandboxId, method, params, options),
   );
