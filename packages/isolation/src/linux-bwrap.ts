@@ -106,10 +106,12 @@ export class BubblewrapDriver implements IsolationDriver {
 
     const homeDir = path.join(stateDir, "home");
     const tmpDir = path.join(stateDir, "tmp");
+    const artifactsDir = path.join(stateDir, "artifacts");
     const workspaceDir = WORKSPACE_ROOT;
 
     await fs.mkdir(homeDir, { recursive: true, mode: 0o700 });
     await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
+    await fs.mkdir(artifactsDir, { recursive: true, mode: 0o700 });
 
     const mounts = await resolveHostMounts(spec.mounts, stateDir, {
       useSymlinkWorkspace: false,
@@ -134,6 +136,8 @@ export class BubblewrapDriver implements IsolationDriver {
       const proxy = new LocalNetworkProxy({
         allowedDomains: spec.network.allowedDomains ?? [],
         allowPrivateIps: spec.network.allowPrivateIps,
+        allowedConnectPorts: spec.network.allowedPorts,
+        onDecision: spec.onProxyDecision,
         unixSocketPath: proxySocketPath,
       });
       await proxy.start();
@@ -149,6 +153,7 @@ export class BubblewrapDriver implements IsolationDriver {
       stateDir,
       homeDir,
       tmpDir,
+      artifactsDir,
       workspaceDir,
       useSymlinkWorkspace: false,
       mounts,
@@ -180,6 +185,7 @@ export class BubblewrapDriver implements IsolationDriver {
       sandboxId: handle.sandboxId,
       homeDir: "/home/sandbox",
       tmpDir: "/tmp",
+      artifactsDir: "/artifacts",
       workspaceDir: WORKSPACE_ROOT,
       extraPathDirs: virtualBinDirs,
       baseEnv: handle.baseEnv,
@@ -220,6 +226,9 @@ export class BubblewrapDriver implements IsolationDriver {
     args.push("--tmpfs", "/tmp");
     args.push("--dir", "/home");
     args.push("--bind", handle.homeDir, "/home/sandbox");
+    if (handle.artifactsDir) {
+      args.push("--ro-bind", handle.artifactsDir, "/artifacts");
+    }
     args.push("--dir", WORKSPACE_ROOT);
 
     for (const mount of handle.mounts) {

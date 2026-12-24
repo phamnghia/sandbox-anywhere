@@ -168,6 +168,16 @@ export class SandboxRuntime {
         allowedRoots: options.allowedRoots,
         extraBinDirs: extraBinDirs.length > 0 ? extraBinDirs : undefined,
         network: options.network,
+        onProxyDecision: (decision) => {
+          if (!decision.allowed) {
+            audit.log(handleRef?.sandboxId ?? options.sandboxId, "network.proxy_blocked", {
+              host: decision.host,
+              port: decision.port,
+              method: decision.method,
+              reason: decision.reason,
+            });
+          }
+        },
         extraAllowedLoopbackPorts: brokerIsolation.extraAllowedLoopbackPorts,
         extraUnixSockets: brokerIsolation.extraUnixSockets,
         baseEnv: options.baseEnv,

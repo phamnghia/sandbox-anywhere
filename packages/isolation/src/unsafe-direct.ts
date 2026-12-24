@@ -36,10 +36,12 @@ export class UnsafeDirectDriver implements IsolationDriver {
 
     const homeDir = path.join(stateDir, "home");
     const tmpDir = path.join(stateDir, "tmp");
+    const artifactsDir = path.join(stateDir, "artifacts");
     const workspaceDir = path.join(stateDir, "workspace");
 
     await fs.mkdir(homeDir, { recursive: true, mode: 0o700 });
     await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
+    await fs.mkdir(artifactsDir, { recursive: true, mode: 0o700 });
     await fs.mkdir(workspaceDir, { recursive: true, mode: 0o700 });
 
     const mounts = await resolveHostMounts(spec.mounts, stateDir, {
@@ -58,6 +60,8 @@ export class UnsafeDirectDriver implements IsolationDriver {
       const proxy = new LocalNetworkProxy({
         allowedDomains: spec.network.allowedDomains ?? [],
         allowPrivateIps: spec.network.allowPrivateIps,
+        allowedConnectPorts: spec.network.allowedPorts,
+        onDecision: spec.onProxyDecision,
       });
       const ep = await proxy.start();
       if (ep.type === "tcp") {
@@ -73,6 +77,7 @@ export class UnsafeDirectDriver implements IsolationDriver {
       stateDir,
       homeDir,
       tmpDir,
+      artifactsDir,
       workspaceDir,
       useSymlinkWorkspace: true,
       mounts,
@@ -93,6 +98,7 @@ export class UnsafeDirectDriver implements IsolationDriver {
       sandboxId: handle.sandboxId,
       homeDir: handle.homeDir,
       tmpDir: handle.tmpDir,
+      artifactsDir: handle.artifactsDir,
       workspaceDir: handle.workspaceDir,
       extraPathDirs: handle.extraBinDirs,
       baseEnv: handle.baseEnv,

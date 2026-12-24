@@ -461,7 +461,9 @@ export function createRelayServer(options: RelayServerOptions = {}): RelayServer
   });
 
   v1.delete("/keys/me", async (c) => {
-    await store.revokeApiKey(c.get("apiKey").keyId);
+    const keyId = c.get("apiKey").keyId;
+    await store.revokeApiKey(keyId);
+    await hub.disconnectByApiKey(keyId, "API key revoked");
     return c.json({ revoked: true });
   });
 

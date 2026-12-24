@@ -4,6 +4,7 @@ import type {
   NetworkPolicy,
   ResolvedMount,
 } from "@sandbox-anywhere/protocol";
+import type { DomainProxyOptions } from "./network-proxy.js";
 
 export interface PreflightResult {
   ok: boolean;
@@ -19,6 +20,8 @@ export interface PreparedSandboxSpec {
   /** Extra host directories exposed read-only and prepended to PATH (e.g. ~/.bun/bin). */
   extraBinDirs?: string[];
   network: NetworkPolicy;
+  /** Optional callback invoked for each LocalNetworkProxy decision (for audit logging). */
+  onProxyDecision?: DomainProxyOptions["onDecision"];
   /** Additional loopback TCP ports reachable inside the sandbox (e.g. host-agent browser broker on macOS). */
   extraAllowedLoopbackPorts?: number[];
   /** Additional host Unix sockets bind-mounted into the sandbox (e.g. host-agent browser broker on Linux bwrap). */
@@ -34,6 +37,8 @@ export interface PreparedSandboxHandle {
   stateDir: string;
   homeDir: string;
   tmpDir: string;
+  /** Host-written, sandbox-read-only scratch directory for intermediate artifacts (e.g. screenshots). */
+  artifactsDir?: string;
   workspaceDir: string;
   useSymlinkWorkspace: boolean;
   mounts: ResolvedMount[];

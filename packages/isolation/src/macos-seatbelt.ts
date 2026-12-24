@@ -37,6 +37,7 @@ export function generateSeatbeltProfile(params: {
   stateDir: string;
   homeDir: string;
   tmpDir: string;
+  artifactsDir?: string;
   workspaceDir: string;
   mounts: ResolvedMount[];
   extraBinDirs?: string[];
@@ -141,9 +142,12 @@ export function generateSeatbeltProfile(params: {
   }
 
   lines.push("");
-  lines.push(";; Sandbox private directories: ONLY home and tmp are writable (workspace symlinks & stateDir root are read-only)");
+  lines.push(";; Sandbox private directories: ONLY home and tmp are writable (workspace symlinks, artifacts & stateDir root are read-only)");
   lines.push(`(allow file-read-metadata (literal "${escapeSbplString(params.stateDir)}"))`);
   lines.push(`(allow file-read* (subpath "${escapeSbplString(params.workspaceDir)}"))`);
+  if (params.artifactsDir) {
+    lines.push(`(allow file-read* (subpath "${escapeSbplString(params.artifactsDir)}"))`);
+  }
   lines.push(`(allow file-read* (subpath "${escapeSbplString(params.homeDir)}"))`);
   lines.push(`(allow file-write* (subpath "${escapeSbplString(params.homeDir)}"))`);
   lines.push(`(allow file-read* (subpath "${escapeSbplString(params.tmpDir)}"))`);
@@ -247,10 +251,12 @@ export class SeatbeltDriver implements IsolationDriver {
 
     const homeDir = path.join(stateDir, "home");
     const tmpDir = path.join(stateDir, "tmp");
+    const artifactsDir = path.join(stateDir, "artifacts");
     const workspaceDir = path.join(stateDir, "workspace");
 
     await fs.mkdir(homeDir, { recursive: true, mode: 0o700 });
     await fs.mkdir(tmpDir, { recursive: true, mode: 0o700 });
+    await fs.mkdir(artifactsDir, { recursive: true, mode: 0o700 });
     await fs.mkdir(workspaceDir, { recursive: true, mode: 0o700 });
 
     const mounts = await resolveHostMounts(spec.mounts, stateDir, {
@@ -275,6 +281,8 @@ export class SeatbeltDriver implements IsolationDriver {
       const proxy = new LocalNetworkProxy({
         allowedDomains: spec.network.allowedDomains ?? [],
         allowPrivateIps: spec.network.allowPrivateIps,
+        allowedConnectPorts: spec.network.allowedPorts,
+        onDecision: spec.onProxyDecision,
       });
       const ep = await proxy.start();
       if (ep.type !== "tcp") {
@@ -290,6 +298,7 @@ export class SeatbeltDriver implements IsolationDriver {
       stateDir,
       homeDir,
       tmpDir,
+      artifactsDir,
       workspaceDir,
       mounts,
       extraBinDirs,
@@ -305,6 +314,7 @@ export class SeatbeltDriver implements IsolationDriver {
       stateDir,
       homeDir,
       tmpDir,
+      artifactsDir,
       workspaceDir,
       useSymlinkWorkspace: true,
       mounts,
@@ -330,6 +340,7 @@ export class SeatbeltDriver implements IsolationDriver {
       sandboxId: handle.sandboxId,
       homeDir: handle.homeDir,
       tmpDir: handle.tmpDir,
+      artifactsDir: handle.artifactsDir,
       workspaceDir: handle.workspaceDir,
       extraPathDirs: handle.extraBinDirs,
       baseEnv: handle.baseEnv,

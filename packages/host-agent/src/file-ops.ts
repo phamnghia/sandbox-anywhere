@@ -17,11 +17,88 @@ import {
   type WriteFileRequest,
 } from "@sandbox-anywhere/protocol";
 
+export const ARTIFACTS_VIRTUAL_ROOT = "/artifacts";
+
 export interface SandboxFileOpsContext {
   mounts: ResolvedMount[];
   defaultCwd: string;
   stateDir: string;
   limits: ResourceLimits;
+}
+
+export function isArtifactVirtualPath(inputPath: string): boolean {
+  const trimmed = inputPath.trim();
+  const normalized = path.posix.normalize(trimmed);
+  return (
+    normalized === ARTIFACTS_VIRTUAL_ROOT ||
+    normalized.startsWith(ARTIFACTS_VIRTUAL_ROOT + "/")
+  );
+}
+
+/**
+ * Resolves a virtual `/artifacts/...` path into the sandbox's dedicated host-written,
+ * sandbox-read-only artifacts directory (`<stateDir>/artifacts`), blocking root overwrites,
+ * path traversal, and any symlinks along the path.
+ */
+export async function resolveArtifactPath(
+  artifactsDir: string,
+  inputPath: string,
+): Promise<{ virtualPath: string; hostPath: string; artifactsRealRoot: string }> {
+  const trimmed = inputPath.trim();
+  if (!trimmed || !trimmed.startsWith("/")) {
+    throw new SandboxAnywhereRpcError(
+      RPC_ERROR_CODES.PATH_OUTSIDE_SANDBOX,
+      `Artifact path "${inputPath}" must start with "${ARTIFACTS_VIRTUAL_ROOT}/"`,
+    );
+  }
+  let normalizedVirtual = path.posix.normalize(trimmed);
+  if (normalizedVirtual.length > 1 && normalizedVirtual.endsWith("/")) {
+    normalizedVirtual = normalizedVirtual.slice(0, -1);
+  }
+  if (normalizedVirtual === ARTIFACTS_VIRTUAL_ROOT) {
+    throw new SandboxAnywhereRpcError(
+      RPC_ERROR_CODES.INVALID_PARAMS,
+      `Cannot write a file directly over artifacts root "${ARTIFACTS_VIRTUAL_ROOT}"`,
+    );
+  }
+  if (!normalizedVirtual.startsWith(ARTIFACTS_VIRTUAL_ROOT + "/")) {
+    throw new SandboxAnywhereRpcError(
+      RPC_ERROR_CODES.PATH_OUTSIDE_SANDBOX,
+      `Artifact path "${inputPath}" escapes "${ARTIFACTS_VIRTUAL_ROOT}"`,
+    );
+  }
+
+  const rel = normalizedVirtual.slice(ARTIFACTS_VIRTUAL_ROOT.length + 1);
+  const artifactsRealRoot = await fs.realpath(artifactsDir);
+  const candidateHostPath = path.resolve(artifactsRealRoot, rel);
+  const checkRel = path.relative(artifactsRealRoot, candidateHostPath);
+  if (!checkRel || checkRel.startsWith("..") || path.isAbsolute(checkRel)) {
+    throw new SandboxAnywhereRpcError(
+      RPC_ERROR_CODES.PATH_OUTSIDE_SANDBOX,
+      `Artifact path "${inputPath}" escapes artifacts directory`,
+    );
+  }
+
+  // Verify no existing path segment is a symlink
+  let cursor = artifactsRealRoot;
+  for (const segment of checkRel.split(path.sep).filter(Boolean)) {
+    cursor = path.join(cursor, segment);
+    try {
+      const st = await fs.lstat(cursor);
+      if (st.isSymbolicLink()) {
+        throw new SandboxAnywhereRpcError(
+          RPC_ERROR_CODES.PATH_OUTSIDE_SANDBOX,
+          `Refusing to write through symbolic link "${normalizedVirtual}"`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof SandboxAnywhereRpcError) throw err;
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") break;
+      throw err;
+    }
+  }
+
+  return { virtualPath: normalizedVirtual, hostPath: candidateHostPath, artifactsRealRoot };
 }
 
 export async function sandboxReadFile(
@@ -123,6 +200,145 @@ export async function sandboxReadFile(
   };
 }
 
+async function openAndWriteRegularFile(
+  hostPath: string,
+  virtualPath: string,
+  data: Buffer | string,
+  encoding?: BufferEncoding,
+): Promise<void> {
+  // Reject existing special files (FIFO, sockets, device nodes) and symlinks before opening
+  try {
+    const preStat = await fs.lstat(hostPath);
+    if (preStat.isSymbolicLink()) {
+      throw new SandboxAnywhereRpcError(
+        RPC_ERROR_CODES.PATH_OUTSIDE_SANDBOX,
+        `Refusing to write through symbolic link "${virtualPath}"`,
+      );
+    }
+    if (!preStat.isFile()) {
+      throw new SandboxAnywhereRpcError(
+        RPC_ERROR_CODES.INVALID_PARAMS,
+        `Only regular files can be written: "${virtualPath}"`,
+      );
+    }
+  } catch (err) {
+    if (err instanceof SandboxAnywhereRpcError) throw err;
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+
+  let fh: fs.FileHandle;
+  try {
+    fh = await fs.open(
+      hostPath,
+      fsConstants.O_WRONLY |
+        fsConstants.O_CREAT |
+        fsConstants.O_TRUNC |
+        fsConstants.O_NOFOLLOW |
+        fsConstants.O_NONBLOCK,
+      0o644,
+    );
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ELOOP" || code === "EMLINK") {
+      throw new SandboxAnywhereRpcError(
+        RPC_ERROR_CODES.PATH_OUTSIDE_SANDBOX,
+        `Refusing to write through symbolic link "${virtualPath}"`,
+      );
+    }
+    if (code === "ENXIO" || code === "EOPNOTSUPP" || code === "EISDIR") {
+      throw new SandboxAnywhereRpcError(
+        RPC_ERROR_CODES.INVALID_PARAMS,
+        `Only regular files can be written: "${virtualPath}"`,
+      );
+    }
+    throw err;
+  }
+
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) {
+      throw new SandboxAnywhereRpcError(
+        RPC_ERROR_CODES.INVALID_PARAMS,
+        `Only regular files can be written: "${virtualPath}"`,
+      );
+    }
+    if (typeof data === "string") {
+      await fh.writeFile(data, encoding ?? "utf8");
+    } else {
+      await fh.writeFile(data);
+    }
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+export async function sandboxWriteBinaryFile(
+  ctx: SandboxFileOpsContext,
+  virtualPath: string,
+  data: Buffer,
+  options: { createDirs?: boolean; maxBytes?: number } = {},
+): Promise<{ path: string; bytesWritten: number }> {
+  const maxBytes = options.maxBytes ?? ctx.limits.maxFileBytes;
+  if (data.length > maxBytes) {
+    throw new SandboxAnywhereRpcError(
+      RPC_ERROR_CODES.LIMIT_EXCEEDED,
+      `Content size (${data.length} bytes) exceeds limit (${maxBytes})`,
+    );
+  }
+
+  const resolved = await resolveSandboxPath(virtualPath, ctx.mounts, {
+    defaultCwd: ctx.defaultCwd,
+    stateDir: ctx.stateDir,
+    requireWritable: true,
+    allowFinalSymlink: true,
+  });
+
+  if (resolved.isMountRoot) {
+    throw new SandboxAnywhereRpcError(
+      RPC_ERROR_CODES.INVALID_PARAMS,
+      `Cannot write a file directly over mount root "${resolved.virtualPath}"`,
+    );
+  }
+
+  if (options.createDirs !== false) {
+    await safeMkdirInsideMount(path.dirname(resolved.hostPath), resolved.mount.hostPath);
+    // Re-verify after mkdir in case of race/symlink
+    await resolveSandboxPath(virtualPath, ctx.mounts, {
+      defaultCwd: ctx.defaultCwd,
+      stateDir: ctx.stateDir,
+      requireWritable: true,
+    });
+  }
+
+  await openAndWriteRegularFile(resolved.hostPath, resolved.virtualPath, data);
+  return { path: resolved.virtualPath, bytesWritten: data.length };
+}
+
+export async function sandboxWriteArtifactFile(
+  artifactsDir: string,
+  virtualPath: string,
+  data: Buffer,
+  options: { maxBytes?: number } = {},
+): Promise<{ path: string; hostPath: string; bytesWritten: number }> {
+  if (options.maxBytes !== undefined && data.length > options.maxBytes) {
+    throw new SandboxAnywhereRpcError(
+      RPC_ERROR_CODES.LIMIT_EXCEEDED,
+      `Artifact size (${data.length} bytes) exceeds limit (${options.maxBytes})`,
+    );
+  }
+
+  const resolved = await resolveArtifactPath(artifactsDir, virtualPath);
+  await safeMkdirInsideMount(path.dirname(resolved.hostPath), resolved.artifactsRealRoot);
+  // Re-verify after mkdir
+  const rechecked = await resolveArtifactPath(artifactsDir, virtualPath);
+  await openAndWriteRegularFile(rechecked.hostPath, rechecked.virtualPath, data);
+  return {
+    path: rechecked.virtualPath,
+    hostPath: rechecked.hostPath,
+    bytesWritten: data.length,
+  };
+}
+
 export async function sandboxWriteFile(
   ctx: SandboxFileOpsContext,
   req: WriteFileRequest,
@@ -159,66 +375,7 @@ export async function sandboxWriteFile(
     });
   }
 
-  // Reject existing special files (FIFO, sockets, device nodes) before opening for write
-  try {
-    const preStat = await fs.lstat(resolved.hostPath);
-    if (preStat.isSymbolicLink()) {
-      throw new SandboxAnywhereRpcError(
-        RPC_ERROR_CODES.PATH_OUTSIDE_SANDBOX,
-        `Refusing to write through symbolic link "${resolved.virtualPath}"`,
-      );
-    }
-    if (!preStat.isFile()) {
-      throw new SandboxAnywhereRpcError(
-        RPC_ERROR_CODES.INVALID_PARAMS,
-        `Only regular files can be written: "${resolved.virtualPath}"`,
-      );
-    }
-  } catch (err) {
-    if (err instanceof SandboxAnywhereRpcError) throw err;
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
-  }
-
-  let fh: fs.FileHandle;
-  try {
-    fh = await fs.open(
-      resolved.hostPath,
-      fsConstants.O_WRONLY |
-        fsConstants.O_CREAT |
-        fsConstants.O_TRUNC |
-        fsConstants.O_NOFOLLOW |
-        fsConstants.O_NONBLOCK,
-      0o644,
-    );
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === "ELOOP" || code === "EMLINK") {
-      throw new SandboxAnywhereRpcError(
-        RPC_ERROR_CODES.PATH_OUTSIDE_SANDBOX,
-        `Refusing to write through symbolic link "${resolved.virtualPath}"`,
-      );
-    }
-    if (code === "ENXIO" || code === "EOPNOTSUPP" || code === "EISDIR") {
-      throw new SandboxAnywhereRpcError(
-        RPC_ERROR_CODES.INVALID_PARAMS,
-        `Only regular files can be written: "${resolved.virtualPath}"`,
-      );
-    }
-    throw err;
-  }
-
-  try {
-    const st = await fh.stat();
-    if (!st.isFile()) {
-      throw new SandboxAnywhereRpcError(
-        RPC_ERROR_CODES.INVALID_PARAMS,
-        `Only regular files can be written: "${resolved.virtualPath}"`,
-      );
-    }
-    await fh.writeFile(req.content, "utf8");
-  } finally {
-    await fh.close().catch(() => {});
-  }
+  await openAndWriteRegularFile(resolved.hostPath, resolved.virtualPath, req.content, "utf8");
   return { path: resolved.virtualPath, bytesWritten: byteLength };
 }
 

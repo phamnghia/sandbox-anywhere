@@ -1,9 +1,16 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs/promises";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { AuditLogger, HostAgent, SandboxRuntime, type AuditEvent } from "@sandbox-anywhere/host-agent";
+import {
+  AuditLogger,
+  HostAgent,
+  SandboxRuntime,
+  sandboxWriteArtifactFile,
+  type AuditEvent,
+} from "@sandbox-anywhere/host-agent";
 import {
   BubblewrapDriver,
   LocalNetworkProxy,
@@ -683,6 +690,392 @@ describe("Security Regression Suite (SA-01 through SA-12)", () => {
     } finally {
       await fs.rm(fifoHostPath, { force: true }).catch(() => {});
       await sbx.close();
+    }
+  });
+
+  test("SA-21: LocalNetworkProxy enforces allowedConnectPorts on plain HTTP and audits blocked decisions", async () => {
+    const upstream = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("SHOULD_NOT_REACH");
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const upstreamPort = (upstream.address() as net.AddressInfo).port;
+
+    const decisions: Array<{ host: string; port: number; method: string; allowed: boolean; reason?: string }> = [];
+    const proxy = new LocalNetworkProxy({
+      allowedDomains: ["127.0.0.1", "example.com"],
+      allowPrivateIps: true,
+      onDecision: (d) => decisions.push(d),
+    });
+    const ep = await proxy.start();
+
+    const sendPlainHttp = (proxyPort: number, targetUrl: string) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port: proxyPort,
+            agent: false,
+            method: "GET",
+            path: targetUrl,
+            headers: { Host: new URL(targetUrl).host, Connection: "close" },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                body: Buffer.concat(chunks).toString("utf8"),
+              }),
+            );
+          },
+        );
+        req.on("error", reject);
+        req.end();
+      });
+
+    try {
+      if (ep.type !== "tcp") throw new Error("Expected TCP proxy endpoint");
+
+      // Non-80/443 plain HTTP must be blocked even when domain & private IPs are allowed
+      const blockedLocal = await sendPlainHttp(ep.port, `http://127.0.0.1:${upstreamPort}/`);
+      expect(blockedLocal.status).toBe(403);
+      expect(blockedLocal.body).toContain("HTTP destination port");
+
+      const blockedDomainPort = await sendPlainHttp(ep.port, "http://example.com:8080/");
+      expect(blockedDomainPort.status).toBe(403);
+      expect(blockedDomainPort.body).toContain("HTTP destination port 8080 is not permitted");
+
+      expect(decisions.some((d) => !d.allowed && d.port === upstreamPort)).toBe(true);
+      expect(decisions.some((d) => !d.allowed && d.port === 8080)).toBe(true);
+
+      // Verify SandboxRuntime wires proxy decisions into AuditLogger
+      const auditEvents: AuditEvent[] = [];
+      const driver = await selectIsolationDriver();
+      const sbx = await SandboxRuntime.create({
+        sandboxId: "sbx_sa21_audit",
+        mode: "ephemeral",
+        driver,
+        mounts: [{ hostPath: repoDir, alias: "repo", mode: "ro" }],
+        network: {
+          mode: "allowlist",
+          allowedDomains: ["127.0.0.1"],
+          allowPrivateIps: true,
+        },
+        auditLogger: new AuditLogger({ onEvent: (ev) => auditEvents.push(ev) }),
+      });
+      try {
+        const res = (await sbx.handleRpc("exec.run", {
+          command: `curl -sS -w "\\n%{http_code}" --max-time 3 http://127.0.0.1:${upstreamPort}/`,
+        })) as { stdout: string };
+        expect(res.stdout).toContain("403");
+        expect(auditEvents.some((e) => e.event === "network.proxy_blocked")).toBe(true);
+      } finally {
+        await sbx.close();
+      }
+    } finally {
+      await proxy.stop();
+      upstream.close();
+    }
+  });
+
+  test("SA-22, SA-23 & SA-26: browser screenshot safe write + read-only /artifacts, recursive object redaction, and ReDoS-isolated waitForURL", async () => {
+    const testDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), "sandbox-anywhere-sa22-")),
+    );
+    const mountDir = path.join(testDir, "repo");
+    const outsideFile = path.join(testDir, "escaped-screenshot.png");
+    await fs.mkdir(mountDir, { recursive: true });
+
+    // Create a dangling symlink and a FIFO inside the :rw mount
+    const danglingLink = path.join(mountDir, "dangling.png");
+    await fs.symlink(outsideFile, danglingLink);
+
+    let currentUrl = "https://example.com/" + "a".repeat(32) + "!";
+    const fakePng = Buffer.from("mock-png-bytes").toString("base64");
+    const mockSecretToken = "ghp_1234567890abcdefghij1234567890";
+
+    const mockCdp: ReturnType<typeof Bun.serve> = Bun.serve({
+      port: 0,
+      fetch(req, server): Response | undefined {
+        if (new URL(req.url).pathname === "/json/version") {
+          return Response.json({
+            webSocketDebuggerUrl: `ws://127.0.0.1:${mockCdp.port}/devtools/browser/mock`,
+          });
+        }
+        if (server.upgrade(req, { data: undefined })) return undefined;
+        return new Response("not found", { status: 404 });
+      },
+      websocket: {
+        message(ws, raw) {
+          const msg = JSON.parse(String(raw)) as {
+            id: number;
+            method: string;
+            params?: Record<string, unknown>;
+            sessionId?: string;
+          };
+          const reply = (result: Record<string, unknown>) => {
+            ws.send(JSON.stringify({ id: msg.id, result }));
+          };
+          switch (msg.method) {
+            case "Target.createTarget":
+              reply({ targetId: "tgt_sec" });
+              return;
+            case "Target.attachToTarget":
+              reply({ sessionId: "sess_sec" });
+              return;
+            case "Page.navigate":
+              currentUrl = String(msg.params?.url ?? currentUrl);
+              reply({});
+              ws.send(
+                JSON.stringify({
+                  method: "Page.loadEventFired",
+                  sessionId: msg.sessionId,
+                  params: {},
+                }),
+              );
+              return;
+            case "Runtime.evaluate": {
+              const expr = String(msg.params?.expression ?? "");
+              if (expr.includes("location.href")) {
+                reply({ result: { value: { url: currentUrl, title: "Mock" } } });
+                return;
+              }
+              if (expr.includes("innerWidth")) {
+                reply({ result: { value: { width: 800, height: 600 } } });
+                return;
+              }
+              if (expr.includes("SECRET_OBJ")) {
+                reply({
+                  result: {
+                    value: {
+                      cookie: "session_id=super-secret-cookie",
+                      nested: [{ token: mockSecretToken, safe: "ok" }],
+                    },
+                  },
+                });
+                return;
+              }
+              reply({ result: { value: null } });
+              return;
+            }
+            case "Page.captureScreenshot":
+              reply({ data: fakePng });
+              return;
+            default:
+              reply({});
+              return;
+          }
+        },
+      },
+    });
+
+    const driver = await selectIsolationDriver();
+    const sbx = await SandboxRuntime.create({
+      sandboxId: "sbx_sa22_23_26",
+      mode: "ephemeral",
+      driver,
+      mounts: [{ hostPath: mountDir, alias: "repo", mode: "rw" }],
+      network: { mode: "none" },
+      browser: {
+        mode: "cdp",
+        cdpUrl: `http://127.0.0.1:${mockCdp.port}`,
+        allowedDomains: ["example.com"],
+      },
+    });
+
+    try {
+      // SA-22a: browser.screenshot saveTo rejects dangling symlink and never creates outsideFile
+      await expect(
+        sbx.handleRpc("browser.screenshot", { saveTo: "/workspace/repo/dangling.png" }),
+      ).rejects.toMatchObject({ code: RPC_ERROR_CODES.PATH_OUTSIDE_SANDBOX });
+      await expect(fs.access(outsideFile)).rejects.toThrow();
+
+      // SA-22b: browser.screenshot saveTo rejects FIFO without hanging
+      const mkFifo = (await sbx.handleRpc("exec.run", {
+        command: "mkfifo shot.fifo",
+      })) as { exitCode: number };
+      expect(mkFifo.exitCode).toBe(0);
+      await expect(
+        sbx.handleRpc("browser.screenshot", { saveTo: "/workspace/repo/shot.fifo" }),
+      ).rejects.toMatchObject({ code: RPC_ERROR_CODES.INVALID_PARAMS });
+
+      // SA-22c: browser.screenshot supports sandbox read-only /artifacts root and blocks traversal
+      const artifactShot = (await sbx.handleRpc("browser.screenshot", {
+        format: "png",
+        saveTo: "/artifacts/shots/capture.png",
+      })) as { screenshot: { savedPath?: string } };
+      expect(artifactShot.screenshot.savedPath).toBe("/artifacts/shots/capture.png");
+
+      await expect(
+        sbx.handleRpc("browser.screenshot", { saveTo: "/artifacts/../escape.png" }),
+      ).rejects.toMatchObject({ code: RPC_ERROR_CODES.PATH_OUTSIDE_SANDBOX });
+
+      // Sandbox process can read the artifact from $SANDBOX_ANYWHERE_ARTIFACTS, but cannot write/tamper inside it
+      const readArtifact = (await sbx.handleRpc("exec.run", {
+        command: 'cat "$SANDBOX_ANYWHERE_ARTIFACTS/shots/capture.png"',
+      })) as { exitCode: number; stdout: string };
+      expect(readArtifact.exitCode).toBe(0);
+      expect(readArtifact.stdout).toBe("mock-png-bytes");
+
+      const writeArtifact = (await sbx.handleRpc("exec.run", {
+        command: 'touch "$SANDBOX_ANYWHERE_ARTIFACTS/tamper.txt"',
+      })) as { exitCode: number };
+      expect(writeArtifact.exitCode).not.toBe(0);
+
+      // Direct unit check on sandboxWriteArtifactFile rejecting symlink escape
+      const scratchArtifacts = path.join(testDir, "artifacts-unit");
+      await fs.mkdir(scratchArtifacts, { recursive: true });
+      await fs.symlink(outsideFile, path.join(scratchArtifacts, "sym.png"));
+      await expect(
+        sandboxWriteArtifactFile(scratchArtifacts, "/artifacts/sym.png", Buffer.from("x")),
+      ).rejects.toMatchObject({ code: RPC_ERROR_CODES.PATH_OUTSIDE_SANDBOX });
+
+      // SA-23: Structured object/array returns from page.evaluate & browser_script are recursively redacted
+      const evalRes = (await sbx.handleRpc("browser.script", {
+        code: `
+          const evaluated = await page.evaluate("SECRET_OBJ");
+          return {
+            evaluated,
+            directCookie: { cookie: "raw-cookie-val", list: ["${mockSecretToken}"] },
+          };
+        `,
+      })) as {
+        ok: boolean;
+        result: {
+          evaluated: { cookie: string; nested: Array<{ token: string; safe: string }> };
+          directCookie: { cookie: string; list: string[] };
+        };
+      };
+      expect(evalRes.ok).toBe(true);
+      expect(evalRes.result.evaluated.cookie).toBe("[REDACTED:SECRET]");
+      expect(evalRes.result.evaluated.nested[0]?.token).toBe("[REDACTED:SECRET]");
+      expect(evalRes.result.evaluated.nested[0]?.safe).toBe("ok");
+      expect(evalRes.result.directCookie.cookie).toBe("[REDACTED:SECRET]");
+      expect(evalRes.result.directCookie.list[0]).toBe("[REDACTED:TOKEN]");
+
+      // SA-26a: Valid RegExp in page.waitForURL still works (evaluated inside sandbox runner)
+      const waitOk = (await sbx.handleRpc("browser.script", {
+        code: `return await page.waitForURL(/^https:\\/\\/example\\.com\\/a+!$/, { timeoutMs: 2000 });`,
+      })) as { ok: boolean; result: string };
+      expect(waitOk.ok).toBe(true);
+      expect(waitOk.result).toBe(currentUrl);
+
+      // SA-26b: Catastrophic backtracking RegExp in page.waitForURL only times out the sandbox runner,
+      // never blocks the host-agent event loop
+      const hostTimerCheck = new Promise<number>((resolve) => {
+        const t0 = Date.now();
+        setTimeout(() => resolve(Date.now() - t0), 100);
+      });
+      const redosRun = (await sbx.handleRpc("browser.script", {
+        timeoutMs: 1000,
+        code: `return await page.waitForURL(/^(https:\\/\\/example\\.com\\/)(a+)+$/, { timeoutMs: 1000 });`,
+      })) as { ok: boolean; timedOut: boolean };
+      const timerElapsed = await hostTimerCheck;
+      expect(redosRun.ok).toBe(false);
+      expect(redosRun.timedOut).toBe(true);
+      // Host event loop timer fired promptly instead of freezing for the script duration
+      expect(timerElapsed).toBeLessThan(800);
+    } finally {
+      await sbx.close();
+      mockCdp.stop(true);
+      await fs.rm(testDir, { recursive: true, force: true });
+    }
+  });
+
+  test("SA-25: DELETE /v1/keys/me immediately disconnects active WS tunnels and rejects MCP/RPC access", async () => {
+    const relay = createRelayServer({ store: new InMemoryRelayStore() });
+    const srv = Bun.serve({
+      port: 0,
+      fetch: relay.fetch,
+      websocket: relay.websocket,
+    });
+    const baseUrl = `http://127.0.0.1:${srv.port}`;
+
+    const keyRes = await fetch(`${baseUrl}/v1/keys`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "sa25-revocation" }),
+    });
+    const { apiKey } = (await keyRes.json()) as { apiKey: string };
+
+    const driver = await selectIsolationDriver();
+    const agent = new HostAgent({
+      relayUrl: baseUrl,
+      mode: "ephemeral",
+      relayApiKey: apiKey,
+      mounts: [{ hostPath: repoDir, alias: "repo", mode: "ro" }],
+      network: { mode: "none" },
+      quiet: true,
+    });
+
+    try {
+      const started = await agent.start();
+      const sandboxId = started.sandboxId!;
+      const mcpHeaders = started.mcp!.headers;
+
+      // Verify MCP works before revocation
+      const beforeMcp = await fetch(`${baseUrl}/mcp/${sandboxId}`, {
+        method: "POST",
+        headers: {
+          ...mcpHeaders,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "sa25-test", version: "1.0.0" },
+          },
+        }),
+      });
+      expect(beforeMcp.status).toBe(200);
+
+      // Revoke the API key
+      const revokeRes = await fetch(`${baseUrl}/v1/keys/me`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${apiKey}` },
+      });
+      expect(revokeRes.status).toBe(200);
+
+      // 1. Live tunnel connection is immediately terminated
+      const sbxRecord = await relay.store.getSandbox(sandboxId);
+      expect(sbxRecord).toBeDefined();
+      expect(relay.hub.hasLiveConnection(sbxRecord!)).toBe(false);
+
+      // 2. Subsequent MCP calls with the previously valid mcpToken are rejected with 403
+      const afterMcp = await fetch(`${baseUrl}/mcp/${sandboxId}`, {
+        method: "POST",
+        headers: {
+          ...mcpHeaders,
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "sa25-test", version: "1.0.0" },
+          },
+        }),
+      });
+      expect(afterMcp.status).toBe(403);
+
+      // 3. Direct hub.callSandboxRpc also rejects revoked key
+      await expect(
+        relay.hub.callSandboxRpc(sandboxId, "sandbox.info", {}),
+      ).rejects.toMatchObject({ code: RPC_ERROR_CODES.UNAUTHORIZED });
+    } finally {
+      await agent.stop();
+      srv.stop(true);
     }
   });
 });

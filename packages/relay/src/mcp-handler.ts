@@ -22,6 +22,16 @@ export async function handleScopedMcpRequest(
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
 
+  if (sandbox.apiKeyId) {
+    const apiKey = await store.getApiKey(sandbox.apiKeyId);
+    if (
+      apiKey &&
+      (apiKey.revoked || (apiKey.expiresAt !== undefined && Date.now() > apiKey.expiresAt))
+    ) {
+      return Response.json({ error: "Forbidden" }, { status: 403 });
+    }
+  }
+
   if (sandbox.status === "closed") {
     return Response.json({ error: `Sandbox "${sandboxId}" is closed` }, { status: 410 });
   }

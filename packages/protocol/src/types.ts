@@ -94,6 +94,8 @@ export interface NetworkPolicy {
   allowedDomains?: string[];
   /** Allow private/loopback IP targets through proxy (default false to prevent SSRF). */
   allowPrivateIps?: boolean;
+  /** Optional host-configured destination ports permitted via proxy (defaults to [443, 80]). */
+  allowedPorts?: number[];
 }
 
 export interface ResourceLimits {

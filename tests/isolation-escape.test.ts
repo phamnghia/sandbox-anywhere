@@ -249,12 +249,14 @@ describe("LocalNetworkProxy domain allowlist & SSRF filtering", () => {
     const strictProxy = new LocalNetworkProxy({
       allowedDomains: ["127.0.0.1", "example.com"],
       allowPrivateIps: false,
+      allowedConnectPorts: [443, 80, upstreamPort],
     });
     const strictEp = await strictProxy.start();
 
     const allowPrivateProxy = new LocalNetworkProxy({
       allowedDomains: ["127.0.0.1"],
       allowPrivateIps: true,
+      allowedConnectPorts: [443, 80, upstreamPort],
     });
     const allowEp = await allowPrivateProxy.start();
 
@@ -311,6 +313,7 @@ describe("LocalNetworkProxy domain allowlist & SSRF filtering", () => {
         mode: "allowlist",
         allowedDomains: ["127.0.0.1"],
         allowPrivateIps: true,
+        allowedPorts: [80, 443, upstreamPort],
       },
     });
 

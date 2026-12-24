@@ -73,6 +73,7 @@ export interface BuildSandboxEnvOptions {
   sandboxId: string;
   homeDir: string;
   tmpDir: string;
+  artifactsDir?: string;
   workspaceDir: string;
   extraPathDirs?: string[];
   baseEnv?: Record<string, string>;
@@ -106,6 +107,7 @@ export function buildSandboxEnv(options: BuildSandboxEnvOptions): Record<string,
     LANG: process.env.LANG || "C.UTF-8",
     SANDBOX_ANYWHERE_SANDBOX_ID: options.sandboxId,
     SANDBOX_ANYWHERE_WORKSPACE: options.workspaceDir,
+    ...(options.artifactsDir ? { SANDBOX_ANYWHERE_ARTIFACTS: options.artifactsDir } : {}),
   };
 
   const hostPath = process.env.PATH ?? "";

@@ -412,7 +412,9 @@ export function createScopedSandboxMcpServer(
             .string()
             .min(1)
             .optional()
-            .describe("Optional path inside a read-write /workspace/<alias> mount"),
+            .describe(
+              "Optional save path under /artifacts/<file> (sandbox read-only artifacts dir, works even with :ro mounts) or a read-write /workspace/<alias> mount",
+            ),
         },
       },
       async (args) => {

@@ -91,13 +91,35 @@ function createPage(tabId) {
     title: () => callAction("page.title", { tabId }),
     waitForSelector: (selector, opts) =>
       callAction("page.waitForSelector", { tabId, selector, ...(opts || {}) }),
-    waitForURL: (pattern, opts) =>
-      callAction("page.waitForURL", {
+    waitForURL: async (pattern, opts) => {
+      if (pattern instanceof RegExp) {
+        const timeoutMs = Math.max(100, Number((opts && opts.timeoutMs) ?? 10_000));
+        const end = Date.now() + timeoutMs;
+        let lastUrl = "";
+        while (Date.now() < end) {
+          lastUrl = String((await callAction("page.pollUrl", { tabId })) ?? "");
+          if (pattern.global || pattern.sticky) pattern.lastIndex = 0;
+          if (pattern.test(lastUrl)) {
+            return lastUrl;
+          }
+          const remaining = end - Date.now();
+          if (remaining <= 0) break;
+          await new Promise((r) => setTimeout(r, Math.min(150, remaining)));
+        }
+        throw new Error(
+          'Timed out waiting for URL matching "' +
+            pattern.toString() +
+            '" (current: ' +
+            lastUrl +
+            ")",
+        );
+      }
+      return callAction("page.waitForURL", {
         tabId,
-        pattern: pattern instanceof RegExp ? pattern.source : String(pattern),
-        isRegex: pattern instanceof RegExp,
+        pattern: String(pattern),
         ...(opts || {}),
-      }),
+      });
+    },
     waitForLoadState: (state, opts) =>
       callAction("page.waitForLoadState", { tabId, state, ...(opts || {}) }),
     waitForTimeout: (ms) => callAction("page.waitForTimeout", { tabId, ms }),

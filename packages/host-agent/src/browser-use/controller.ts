@@ -40,11 +40,18 @@ import {
 } from "./policy.js";
 import { BROWSER_SCRIPT_RUNNER_SOURCE } from "./runner-source.js";
 import { CdpClient, resolveCdpWsUrl } from "./cdp-client.js";
+import {
+  isArtifactVirtualPath,
+  resolveArtifactPath,
+  sandboxWriteArtifactFile,
+  sandboxWriteBinaryFile,
+} from "../file-ops.js";
 import type { AuditLogger } from "../guardrails.js";
 import { runStatelessExec } from "../process-manager.js";
 import type { SecretRedactor } from "../redaction.js";
 
 const MAX_TAB_LOGS = 200;
+const MAX_POLL_REQUESTS_PER_SCRIPT = 2000;
 
 interface OwnedTab {
   tabId: string;
@@ -61,6 +68,7 @@ interface ActiveScriptRun {
   token: string;
   tabId: string;
   actionsCount: number;
+  pollCount: number;
   screenshots: BrowserScreenshotData[];
   completed?: {
     ok: boolean;
@@ -922,13 +930,26 @@ export class BrowserController {
     tab: OwnedTab,
     req: BrowserScreenshotRequest,
   ): Promise<BrowserScreenshotData> {
-    let resolvedSavePath: { hostPath: string; virtualPath: string } | undefined;
-    if (req.saveTo) {
-      resolvedSavePath = await resolveSandboxPath(req.saveTo, this.mounts, {
-        defaultCwd: this.defaultCwd,
-        stateDir: this.opts.getHandle().stateDir,
-        requireWritable: true,
-      });
+    const handle = this.opts.getHandle();
+    const artifactsDir = handle.artifactsDir ?? path.join(handle.stateDir, "artifacts");
+    const saveTo = req.saveTo?.trim();
+    const saveToArtifact = Boolean(saveTo && isArtifactVirtualPath(saveTo));
+    if (saveTo) {
+      if (saveToArtifact) {
+        await resolveArtifactPath(artifactsDir, saveTo);
+      } else {
+        const precheck = await resolveSandboxPath(saveTo, this.mounts, {
+          defaultCwd: this.defaultCwd,
+          stateDir: handle.stateDir,
+          requireWritable: true,
+        });
+        if (precheck.isMountRoot) {
+          throw new SandboxAnywhereRpcError(
+            RPC_ERROR_CODES.INVALID_PARAMS,
+            `Cannot write a file directly over mount root "${precheck.virtualPath}"`,
+          );
+        }
+      }
     }
 
     const cdp = await this.ensureInitialized();
@@ -979,10 +1000,26 @@ export class BrowserController {
     }
 
     let savedPath: string | undefined;
-    if (resolvedSavePath) {
-      await fs.mkdir(path.dirname(resolvedSavePath.hostPath), { recursive: true });
-      await fs.writeFile(resolvedSavePath.hostPath, buf);
-      savedPath = resolvedSavePath.virtualPath;
+    if (saveTo) {
+      if (saveToArtifact) {
+        const written = await sandboxWriteArtifactFile(artifactsDir, saveTo, buf, {
+          maxBytes: this.opts.policy.maxScreenshotBytes,
+        });
+        savedPath = written.path;
+      } else {
+        const written = await sandboxWriteBinaryFile(
+          {
+            mounts: this.mounts,
+            defaultCwd: this.defaultCwd,
+            stateDir: handle.stateDir,
+            limits: this.opts.limits,
+          },
+          saveTo,
+          buf,
+          { createDirs: true, maxBytes: this.opts.policy.maxScreenshotBytes },
+        );
+        savedPath = written.path;
+      }
     }
 
     const dims = await this.evalInPage<{ width?: number; height?: number }>(
@@ -1065,15 +1102,25 @@ export class BrowserController {
       }
 
       if (req.url === "/action" && req.method === "POST") {
-        run.actionsCount++;
-        if (run.actionsCount > this.opts.policy.maxActionsPerScript) {
-          sendJson(429, {
-            error: `Maximum actions per script (${this.opts.policy.maxActionsPerScript}) exceeded`,
-          });
-          return;
-        }
         const action = String(body.action ?? "");
         const args = (body.args ?? {}) as Record<string, unknown>;
+        if (action === "page.pollUrl") {
+          run.pollCount++;
+          if (run.pollCount > MAX_POLL_REQUESTS_PER_SCRIPT) {
+            sendJson(429, {
+              error: `Maximum URL polls per script (${MAX_POLL_REQUESTS_PER_SCRIPT}) exceeded`,
+            });
+            return;
+          }
+        } else {
+          run.actionsCount++;
+          if (run.actionsCount > this.opts.policy.maxActionsPerScript) {
+            sendJson(429, {
+              error: `Maximum actions per script (${this.opts.policy.maxActionsPerScript}) exceeded`,
+            });
+            return;
+          }
+        }
         const result = await this.executeBrokerAction(run, action, args);
         sendJson(200, { result });
         return;
@@ -1144,7 +1191,8 @@ export class BrowserController {
         tab.refs.clear();
         return { tabId: tab.tabId, url: tab.url, title: tab.title };
       }
-      case "page.url": {
+      case "page.url":
+      case "page.pollUrl": {
         const tab = await this.getOrCreateTab(tabId);
         await this.refreshTabMeta(tab);
         return tab.url;
@@ -1189,17 +1237,21 @@ export class BrowserController {
       }
       case "page.waitForURL": {
         const tab = await this.getOrCreateTab(tabId);
+        if (args.isRegex) {
+          throw new SandboxAnywhereRpcError(
+            RPC_ERROR_CODES.INVALID_PARAMS,
+            "Regex matching in host page.waitForURL is disabled to prevent ReDoS; evaluate RegExp inside the sandbox runner or pass a plain string pattern",
+          );
+        }
         const pattern = String(args.pattern ?? "");
-        const isRegex = Boolean(args.isRegex);
         const timeoutMs = Math.min(
           Number(args.timeoutMs ?? 10_000),
           Math.max(100, run.deadlineMs - Date.now()),
         );
         const end = Date.now() + timeoutMs;
-        const regex = isRegex ? new RegExp(pattern) : null;
         while (Date.now() < end) {
           await this.refreshTabMeta(tab);
-          if (regex ? regex.test(tab.url) : tab.url.includes(pattern)) {
+          if (tab.url.includes(pattern)) {
             return tab.url;
           }
           await new Promise((r) => setTimeout(r, 150));
@@ -1274,11 +1326,11 @@ export class BrowserController {
       }
       case "page.consoleLogs": {
         const tab = await this.getOrCreateTab(tabId);
-        return tab.consoleLogs;
+        return this.opts.redactor.redactValue(tab.consoleLogs);
       }
       case "page.networkErrors": {
         const tab = await this.getOrCreateTab(tabId);
-        return tab.networkErrors;
+        return this.opts.redactor.redactValue(tab.networkErrors);
       }
       case "page.screenshot": {
         if (run.screenshots.length >= this.opts.policy.maxScreenshotsPerScript) {
@@ -1504,10 +1556,7 @@ export class BrowserController {
         const argJson = JSON.stringify(args.arg);
         const finalExpr = isFn ? `(${expr})(${argJson})` : expr;
         const val = await this.evalInPage<unknown>(tab, finalExpr, true, 15_000);
-        if (typeof val === "string") {
-          return this.opts.redactor.redactText(val);
-        }
-        return val === undefined ? null : val;
+        return val === undefined ? null : this.opts.redactor.redactValue(val);
       }
       default:
         throw new Error(`Unknown browser broker action "${action}"`);
@@ -1540,6 +1589,7 @@ export class BrowserController {
       token: runToken,
       tabId: tab.tabId,
       actionsCount: 0,
+      pollCount: 0,
       screenshots: [],
       deadlineMs: startMs + timeoutMs,
     };
@@ -1609,10 +1659,7 @@ export class BrowserController {
       const result: BrowserScriptResult = completed
         ? {
             ok: completed.ok,
-            result:
-              typeof completed.result === "string"
-                ? this.opts.redactor.redactText(completed.result)
-                : completed.result,
+            result: this.opts.redactor.redactValue(completed.result),
             ...(completed.error
               ? { error: this.opts.redactor.redactText(completed.error) }
               : {}),

@@ -510,12 +510,14 @@ export class LocalNetworkProxy {
     try {
       targetUrl = new URL(req.url ?? "");
     } catch {
+      req.resume();
       res.writeHead(400, { "Content-Type": "text/plain", Connection: "close" });
       res.end("Invalid proxy request URL\n");
       return;
     }
 
     if (targetUrl.protocol !== "http:") {
+      req.resume();
       res.writeHead(400, { "Content-Type": "text/plain", Connection: "close" });
       res.end("Only http: requests or CONNECT tunnels are supported\n");
       return;
@@ -523,6 +525,32 @@ export class LocalNetworkProxy {
 
     const hostname = stripBracketsAndZone(targetUrl.hostname);
     const port = targetUrl.port ? Number.parseInt(targetUrl.port, 10) : 80;
+
+    if (!hostname || !Number.isInteger(port) || port <= 0 || port > 65535) {
+      req.resume();
+      res.writeHead(400, { "Content-Type": "text/plain", Connection: "close" });
+      res.end("Invalid proxy request target\n");
+      return;
+    }
+
+    const isAllowedLoopbackPort =
+      isExplicitLoopbackHost(hostname) && this.allowedLoopbackPorts.has(port);
+
+    if (!this.allowedConnectPorts.has(port) && !isAllowedLoopbackPort) {
+      const reason = `HTTP destination port ${port} is not permitted`;
+      this.options.onDecision?.({
+        host: hostname,
+        port,
+        method: req.method ?? "GET",
+        allowed: false,
+        reason,
+      });
+      req.resume();
+      res.writeHead(403, { "Content-Type": "text/plain", Connection: "close" });
+      res.end(`SandboxAnywhere proxy blocked: ${reason}\n`);
+      return;
+    }
+
     const decision = await resolveAndValidateUpstream(
       hostname,
       port,
@@ -540,6 +568,7 @@ export class LocalNetworkProxy {
     });
 
     if (!decision.allowed) {
+      req.resume();
       res.writeHead(403, { "Content-Type": "text/plain", Connection: "close" });
       res.end(`SandboxAnywhere proxy blocked: ${decision.reason}\n`);
       return;

@@ -203,6 +203,57 @@ export class TunnelHub {
     }
   }
 
+  private async assertApiKeyActive(apiKeyId: string | undefined): Promise<void> {
+    if (!apiKeyId) return;
+    const keyRec = await this.store.getApiKey(apiKeyId);
+    if (!keyRec) return;
+    if (keyRec.revoked) {
+      throw new SandboxAnywhereRpcError(
+        RPC_ERROR_CODES.UNAUTHORIZED,
+        "API key has been revoked",
+      );
+    }
+    if (keyRec.expiresAt !== undefined && Date.now() > keyRec.expiresAt) {
+      throw new SandboxAnywhereRpcError(RPC_ERROR_CODES.UNAUTHORIZED, "API key has expired");
+    }
+  }
+
+  /**
+   * Immediately closes all live host-agent tunnels (ephemeral & daemon) belonging to a revoked/expired
+   * API key and fails any pending RPCs or ready waiters.
+   */
+  async disconnectByApiKey(apiKeyId: string, reason = "API key revoked"): Promise<number> {
+    const targets: TunnelSocketLike[] = [];
+    for (const [socket, conn] of this.socketToConn.entries()) {
+      if (conn.apiKeyId === apiKeyId) {
+        targets.push(socket);
+      }
+    }
+
+    for (const socket of targets) {
+      try {
+        socket.close(4001, reason);
+      } catch {
+        // ignore
+      }
+      await this.handleClose(socket);
+    }
+
+    const sandboxes = await this.store.listSandboxesByApiKey(apiKeyId).catch(() => []);
+    for (const sbx of sandboxes) {
+      const waiters = this.readyWaiters.get(sbx.sandboxId);
+      if (waiters) {
+        this.readyWaiters.delete(sbx.sandboxId);
+        const err = new SandboxAnywhereRpcError(RPC_ERROR_CODES.UNAUTHORIZED, reason);
+        for (const w of waiters) {
+          w.reject(err);
+        }
+      }
+    }
+
+    return targets.length;
+  }
+
   private async authenticateApiKey(rawKey: string): Promise<ApiKeyRecord> {
     const keyRec = await this.store.getApiKeyByHash(hashApiKey(rawKey));
     if (!keyRec || keyRec.revoked) {
@@ -332,6 +383,7 @@ export class TunnelHub {
         if (!pairing) {
           throw new SandboxAnywhereRpcError(RPC_ERROR_CODES.UNAUTHORIZED, "Invalid join token");
         }
+        await this.assertApiKeyActive(pairing.apiKeyId);
 
         const existingSandbox = await this.store.getSandbox(pairing.sandboxId);
         if (existingSandbox?.status === "closed") {
@@ -428,6 +480,7 @@ export class TunnelHub {
           if (!tokenRec || tokenRec.revoked) {
             throw new SandboxAnywhereRpcError(RPC_ERROR_CODES.UNAUTHORIZED, "Invalid or revoked node token");
           }
+          await this.assertApiKeyActive(tokenRec.apiKeyId);
           ownerApiKeyId = tokenRec.apiKeyId;
           allowedNodeId = tokenRec.allowedNodeId;
         }
@@ -646,6 +699,7 @@ export class TunnelHub {
         `Sandbox "${sandboxId}" is closed`,
       );
     }
+    await this.assertApiKeyActive(record.apiKeyId);
 
     const socket =
       record.mode === "daemon" && record.nodeId
